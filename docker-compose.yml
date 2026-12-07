@@ -45,6 +45,7 @@ services:
       - ./backend/.env
     environment:
       - ENVIRONMENT=development
+      - PROMETHEUS_METRICS_TOKEN=${PROMETHEUS_METRICS_TOKEN:-}
     volumes:
       - ./backend:/app
       - backend_uploads:/app/uploads
@@ -89,6 +90,30 @@ services:
     depends_on:
       - backend
 
+  # Grafana Cloud observability. Start with: docker compose --profile observability up
+  alloy:
+    image: grafana/alloy:v1.13.1
+    container_name: legal_contract_alloy
+    restart: unless-stopped
+    profiles: [observability]
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      GRAFANA_CLOUD_LOKI_URL: ${GRAFANA_CLOUD_LOKI_URL:-}
+      GRAFANA_CLOUD_LOKI_USER: ${GRAFANA_CLOUD_LOKI_USER:-}
+      GRAFANA_CLOUD_LOKI_TOKEN: ${GRAFANA_CLOUD_LOKI_TOKEN:-}
+      GRAFANA_CLOUD_PROMETHEUS_URL: ${GRAFANA_CLOUD_PROMETHEUS_URL:-}
+      GRAFANA_CLOUD_PROMETHEUS_USER: ${GRAFANA_CLOUD_PROMETHEUS_USER:-}
+      GRAFANA_CLOUD_PROMETHEUS_TOKEN: ${GRAFANA_CLOUD_PROMETHEUS_TOKEN:-}
+      PROMETHEUS_METRICS_TOKEN: ${PROMETHEUS_METRICS_TOKEN:-}
+    volumes:
+      - ./observability/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - backend
+
 volumes:
   postgres_data:
   backend_uploads:
+  alloy_data:

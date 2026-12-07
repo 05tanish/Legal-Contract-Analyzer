@@ -136,12 +136,21 @@ export async function registerUser(email: string, password: string, fullName?: s
   return data;
 }
 
+export async function fetchAuthConfig(): Promise<{ google_client_id: string; google_enabled: boolean }> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/config`);
+    if (!res.ok) {
+      return { google_client_id: '', google_enabled: false };
+    }
+    return res.json();
+  } catch {
+    return { google_client_id: '', google_enabled: false };
+  }
+}
+
 export async function googleAuth(payload: {
   credential?: string;
-  email?: string;
-  full_name?: string;
-  avatar_url?: string;
-  google_id?: string;
+  access_token?: string;
 }): Promise<AuthResponse> {
   const res = await fetch(`${API_BASE}/auth/google`, {
     method: 'POST',
@@ -253,7 +262,9 @@ export async function detectClauses(contractId: string): Promise<ClauseDetection
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Could not detect clauses.' }));
-    throw new Error(err.detail || 'Could not detect clauses for this document.');
+    const error = new Error(err.detail || 'Could not detect clauses for this document.') as Error & { status?: number };
+    error.status = res.status;
+    throw error;
   }
   return res.json();
 }

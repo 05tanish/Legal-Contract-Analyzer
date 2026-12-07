@@ -51,7 +51,10 @@ services:
       - ./backend/.env
     environment:
       - ENVIRONMENT=production
-      - WEB_CONCURRENCY=${WEB_CONCURRENCY:-4}
+      - PROMETHEUS_METRICS_TOKEN=${PROMETHEUS_METRICS_TOKEN:-}
+      # The built-in Prometheus client is process-local; scale with replicas
+      # until multiprocess collection is configured for this deployment.
+      - WEB_CONCURRENCY=${WEB_CONCURRENCY:-1}
     volumes:
       - backend_prod_uploads:/app/uploads
     depends_on:
@@ -100,7 +103,32 @@ services:
           cpus: '0.5'
           memory: 512M
 
+  # Grafana Cloud log shipping and Prometheus remote_write.
+  alloy:
+    image: grafana/alloy:v1.13.1
+    container_name: contractiq_prod_alloy
+    restart: always
+    profiles: [observability]
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
+    environment:
+      ENVIRONMENT: production
+      GRAFANA_CLOUD_LOKI_URL: ${GRAFANA_CLOUD_LOKI_URL:-}
+      GRAFANA_CLOUD_LOKI_USER: ${GRAFANA_CLOUD_LOKI_USER:-}
+      GRAFANA_CLOUD_LOKI_TOKEN: ${GRAFANA_CLOUD_LOKI_TOKEN:-}
+      GRAFANA_CLOUD_PROMETHEUS_URL: ${GRAFANA_CLOUD_PROMETHEUS_URL:-}
+      GRAFANA_CLOUD_PROMETHEUS_USER: ${GRAFANA_CLOUD_PROMETHEUS_USER:-}
+      GRAFANA_CLOUD_PROMETHEUS_TOKEN: ${GRAFANA_CLOUD_PROMETHEUS_TOKEN:-}
+      PROMETHEUS_METRICS_TOKEN: ${PROMETHEUS_METRICS_TOKEN:-}
+    volumes:
+      - ./observability/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_prod_data:/var/lib/alloy/data
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   postgres_prod_data:
   backend_prod_uploads:
+  alloy_prod_data:
 

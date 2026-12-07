@@ -180,8 +180,17 @@ export function App() {
     try {
       const res = await detectClauses(contractId);
       setDetectedClauses(res.clauses || []);
-    } catch {
+    } catch (err: any) {
       setDetectedClauses([]);
+      if (err?.status === 404 || err?.status === 410) {
+        // Stale or expired contract cached in localStorage — clear it cleanly
+        setSelectedContract((prev) => (prev?.id === contractId ? null : prev));
+        if (getStoredActiveContract()?.id === contractId) {
+          setStoredActiveContract(null);
+        }
+        setAuditReport(null);
+        setCurrentView((prev) => (prev === 'workspace' ? 'home' : prev));
+      }
     }
   };
 
@@ -353,8 +362,8 @@ export function App() {
 
       {/* Global Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 right-6 z-50 bg-neutral-900 text-white px-4 py-2.5 rounded-lg shadow-2xl border border-neutral-700 flex items-center space-x-2 text-xs font-medium animate-in fade-in slide-in-from-top-4 duration-150">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+        <div className="fixed top-20 right-6 z-50 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white px-4 py-2.5 rounded-lg shadow-2xl border border-neutral-200 dark:border-neutral-700 flex items-center space-x-2 text-xs font-medium animate-in fade-in slide-in-from-top-4 duration-150">
+          <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -397,16 +406,16 @@ export function App() {
             <div className="flex-1 flex flex-col h-[calc(100vh-4rem)] overflow-hidden min-h-0">
               {/* Guest Document Expiration Notice */}
               {selectedContract.is_guest && (
-                <div className="bg-amber-950/40 border-b border-amber-900/60 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200 shrink-0 select-none">
+                <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 shrink-0 select-none">
                   <div className="flex items-center space-x-2">
-                    <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span>
                       <strong>Guest Session:</strong> This document is stored temporarily and will be automatically purged after 24 hours.
                     </span>
                   </div>
                   <button
                     onClick={() => setIsAuthOpen(true)}
-                    className="bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-500/40 transition"
+                    className="bg-amber-100 hover:bg-amber-200 dark:bg-amber-400/20 dark:hover:bg-amber-400/30 text-amber-900 dark:text-amber-200 px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-300 dark:border-amber-500/40 transition"
                   >
                     Sign in to Save Permanently
                   </button>
@@ -414,20 +423,20 @@ export function App() {
               )}
 
               {/* Workspace Action & Mode Bar */}
-              <div className="bg-[#121316] border-b border-[#23252a] px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-xs">
+              <div className="bg-white dark:bg-[#121316] border-b border-neutral-200 dark:border-[#23252a] px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-xs">
                 {/* Contract title and page badge */}
                 <div className="flex items-center space-x-3 truncate min-w-0">
                   <button
                     onClick={() => setCurrentView('home')}
-                    className="text-xs text-neutral-400 hover:text-white flex items-center space-x-1 transition shrink-0"
+                    className="text-xs text-neutral-500 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white flex items-center space-x-1 transition shrink-0"
                     title="Return to Home"
                   >
                     <span>← Home</span>
                   </button>
-                  <h2 className="font-serif font-bold text-sm sm:text-base text-neutral-100 truncate max-w-[160px] sm:max-w-md" title={selectedContract.filename}>
+                  <h2 className="font-serif font-bold text-sm sm:text-base text-neutral-900 dark:text-neutral-100 truncate max-w-[160px] sm:max-w-md" title={selectedContract.filename}>
                     {selectedContract.filename}
                   </h2>
-                  <span className="text-[11px] text-neutral-400 font-mono bg-neutral-800/80 px-2 py-0.5 rounded border border-neutral-700 shrink-0">
+                  <span className="text-[11px] text-neutral-600 dark:text-neutral-400 font-mono bg-neutral-100 dark:bg-neutral-800/80 px-2 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 shrink-0">
                     {selectedContract.total_pages || 1} {selectedContract.total_pages === 1 ? 'Page' : 'Pages'}
                   </span>
                   {selectedContract.cloudinary_url && (
@@ -435,9 +444,9 @@ export function App() {
                       href={selectedContract.cloudinary_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="hidden md:inline-flex items-center space-x-1 text-xs text-neutral-400 hover:text-neutral-200 underline transition shrink-0"
+                      className="hidden md:inline-flex items-center space-x-1 text-xs text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-neutral-200 underline transition shrink-0"
                     >
-                      <Cloud className="w-3.5 h-3.5 text-neutral-400" />
+                      <Cloud className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />
                       <span>Cloud Copy</span>
                     </a>
                   )}
@@ -445,13 +454,13 @@ export function App() {
 
                 {/* View Mode Controls (Full Width, Split, Analysis) */}
                 <div className="flex items-center space-x-2">
-                  <div className="flex items-center bg-[#18191e] border border-[#27272a] rounded-lg p-0.5 text-xs font-medium">
+                  <div className="flex items-center bg-neutral-100 dark:bg-[#18191e] border border-neutral-200 dark:border-[#27272a] rounded-lg p-0.5 text-xs font-medium">
                     <button
                       onClick={() => setWorkspaceMode('split')}
                       className={`px-2.5 py-1 rounded-md transition flex items-center space-x-1 ${
                         workspaceMode === 'split'
-                          ? 'bg-neutral-800 text-white shadow-xs'
-                          : 'text-neutral-400 hover:text-white'
+                          ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white shadow-xs'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white'
                       }`}
                       title="View Document and Analysis side by side"
                     >
@@ -462,8 +471,8 @@ export function App() {
                       onClick={() => setWorkspaceMode('document')}
                       className={`px-2.5 py-1 rounded-md transition flex items-center space-x-1 ${
                         workspaceMode === 'document'
-                          ? 'bg-neutral-800 text-white shadow-xs'
-                          : 'text-neutral-400 hover:text-white'
+                          ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white shadow-xs'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white'
                       }`}
                       title="Expand Document to full width"
                     >
@@ -474,8 +483,8 @@ export function App() {
                       onClick={() => setWorkspaceMode('analysis')}
                       className={`px-2.5 py-1 rounded-md transition flex items-center space-x-1 ${
                         workspaceMode === 'analysis'
-                          ? 'bg-neutral-800 text-white shadow-xs'
-                          : 'text-neutral-400 hover:text-white'
+                          ? 'bg-white dark:bg-neutral-800 text-neutral-950 dark:text-white shadow-xs'
+                          : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white'
                       }`}
                       title="Expand Analysis to full width"
                     >
@@ -488,7 +497,7 @@ export function App() {
                   <button
                     onClick={handleTriggerClauseDetection}
                     disabled={isDetectingClauses}
-                    className="bg-[#18191e] hover:bg-[#202128] text-neutral-200 px-3 py-1 rounded-md text-xs font-semibold border border-[#27272a] transition flex items-center space-x-1.5 shadow-xs"
+                    className="bg-neutral-50 dark:bg-[#18191e] hover:bg-neutral-100 dark:hover:bg-[#202128] text-neutral-800 dark:text-neutral-200 px-3 py-1 rounded-md text-xs font-semibold border border-neutral-300 dark:border-[#27272a] transition flex items-center space-x-1.5 shadow-xs"
                     title="Run fast local NLP clause detection"
                   >
                     <ScanLine className={`w-3.5 h-3.5 ${isDetectingClauses ? 'animate-spin' : ''}`} />
@@ -499,10 +508,10 @@ export function App() {
                   <button
                     onClick={handleTriggerAudit}
                     disabled={isAuditing}
-                    className="bg-white hover:bg-neutral-200 disabled:opacity-40 text-neutral-950 px-3 py-1 rounded-md text-xs font-semibold transition flex items-center space-x-1.5 shadow-xs"
+                    className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 text-white dark:text-neutral-950 px-3 py-1 rounded-md text-xs font-semibold transition flex items-center space-x-1.5 shadow-xs"
                     title={currentUser ? 'Run full multi-agent audit' : 'Sign in to run full audit'}
                   >
-                    {!currentUser && <Lock className="w-3 h-3 mr-0.5 text-neutral-600" />}
+                    {!currentUser && <Lock className="w-3 h-3 mr-0.5 text-neutral-400 dark:text-neutral-600" />}
                     <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
                     <span>{isAuditing ? 'Reviewing...' : auditReport ? 'Re-review' : 'Start Review'}</span>
                   </button>
@@ -510,7 +519,7 @@ export function App() {
                   {/* Delete Contract Action */}
                   <button
                     onClick={() => setShowDeleteModal(true)}
-                    className="p-1.5 rounded-md hover:bg-red-950/40 text-neutral-400 hover:text-red-400 border border-transparent hover:border-red-900/40 transition"
+                    className="p-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-neutral-500 dark:text-neutral-400 hover:text-red-600 dark:hover:text-red-400 border border-transparent hover:border-red-200 dark:hover:border-red-900/40 transition"
                     title="Delete contract permanently"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -545,18 +554,18 @@ export function App() {
                   <div
                     className={`${
                       workspaceMode === 'split' ? 'w-full md:w-1/2 min-w-0' : 'w-full min-w-0'
-                    } h-full min-h-0 overflow-y-auto p-4 sm:p-6 flex flex-col bg-[#0c0d10]`}
+                    } h-full min-h-0 overflow-y-auto p-4 sm:p-6 flex flex-col bg-[#fcfcfc] dark:bg-[#0c0d10]`}
                   >
                     {/* Error Notice */}
                     {error && (
-                      <div className="mb-4 p-3.5 bg-red-950/40 border border-red-900/60 rounded-lg flex items-center justify-between text-xs text-red-300">
+                      <div className="mb-4 p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-lg flex items-center justify-between text-xs text-red-700 dark:text-red-300">
                         <div className="flex items-center space-x-2">
-                          <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                          <AlertCircle className="w-4 h-4 shrink-0 text-red-500 dark:text-red-400" />
                           <span>{error}</span>
                         </div>
                         <button
                           onClick={() => setError(null)}
-                          className="text-red-300 hover:text-white font-semibold underline"
+                          className="text-red-700 dark:text-red-300 hover:text-red-950 dark:hover:text-white font-semibold underline"
                         >
                           Dismiss
                         </button>
@@ -564,14 +573,14 @@ export function App() {
                     )}
 
                     {/* Analysis Tabs */}
-                    <div className="border-b border-[#23252a] mb-6 flex items-center justify-between overflow-x-auto">
+                    <div className="border-b border-neutral-200 dark:border-[#23252a] mb-6 flex items-center justify-between overflow-x-auto">
                       <div className="flex space-x-5 text-xs sm:text-sm font-medium shrink-0">
                         <button
                           onClick={() => setActiveTab('overview')}
                           className={`pb-3 relative transition ${
                             activeTab === 'overview'
-                              ? 'text-white font-semibold border-b-2 border-white'
-                              : 'text-neutral-400 hover:text-neutral-200'
+                              ? 'text-neutral-950 dark:text-white font-semibold border-b-2 border-neutral-950 dark:border-white'
+                              : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                           }`}
                         >
                           Overview
@@ -581,13 +590,13 @@ export function App() {
                           onClick={() => setActiveTab('clauses')}
                           className={`pb-3 relative transition flex items-center space-x-1.5 ${
                             activeTab === 'clauses'
-                              ? 'text-white font-semibold border-b-2 border-white'
-                              : 'text-neutral-400 hover:text-neutral-200'
+                              ? 'text-neutral-950 dark:text-white font-semibold border-b-2 border-neutral-950 dark:border-white'
+                              : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                           }`}
                         >
                           <span>Detected Clauses</span>
                           {detectedClauses.length > 0 && (
-                            <span className="text-xs bg-neutral-800 text-neutral-300 px-1.5 py-0.5 rounded font-mono">
+                            <span className="text-xs bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 px-1.5 py-0.5 rounded font-mono">
                               {detectedClauses.length}
                             </span>
                           )}
@@ -597,13 +606,13 @@ export function App() {
                           onClick={() => setActiveTab('findings')}
                           className={`pb-3 relative transition flex items-center space-x-1.5 ${
                             activeTab === 'findings'
-                              ? 'text-white font-semibold border-b-2 border-white'
-                              : 'text-neutral-400 hover:text-neutral-200'
+                              ? 'text-neutral-950 dark:text-white font-semibold border-b-2 border-neutral-950 dark:border-white'
+                              : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                           }`}
                         >
                           <span>Risks & Redlines</span>
                           {auditReport && (
-                            <span className="text-xs bg-neutral-800 text-neutral-300 px-1.5 py-0.5 rounded font-mono">
+                            <span className="text-xs bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 px-1.5 py-0.5 rounded font-mono">
                               {auditReport.findings.length}
                             </span>
                           )}
@@ -613,8 +622,8 @@ export function App() {
                           onClick={() => setActiveTab('summary')}
                           className={`pb-3 relative transition ${
                             activeTab === 'summary'
-                              ? 'text-white font-semibold border-b-2 border-white'
-                              : 'text-neutral-400 hover:text-neutral-200'
+                              ? 'text-neutral-950 dark:text-white font-semibold border-b-2 border-neutral-950 dark:border-white'
+                              : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                           }`}
                         >
                           Executive Summary
@@ -624,8 +633,8 @@ export function App() {
                           onClick={() => setActiveTab('metadata')}
                           className={`pb-3 relative transition ${
                             activeTab === 'metadata'
-                              ? 'text-white font-semibold border-b-2 border-white'
-                              : 'text-neutral-400 hover:text-neutral-200'
+                              ? 'text-neutral-950 dark:text-white font-semibold border-b-2 border-neutral-950 dark:border-white'
+                              : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
                           }`}
                         >
                           Document Details
@@ -635,7 +644,7 @@ export function App() {
                       {auditReport && (
                         <button
                           onClick={handleExport}
-                          className="hidden sm:flex items-center space-x-1.5 text-xs text-neutral-400 hover:text-white pb-2 transition shrink-0"
+                          className="hidden sm:flex items-center space-x-1.5 text-xs text-neutral-500 dark:text-neutral-400 hover:text-neutral-950 dark:hover:text-white pb-2 transition shrink-0"
                           title="Download summary report"
                         >
                           <Download className="w-3.5 h-3.5" />
@@ -656,26 +665,26 @@ export function App() {
                             />
 
                             {/* Summary Metrics */}
-                            <div className="p-6 mb-6 bg-black border border-neutral-800 rounded-lg shadow-xs">
-                              <h4 className="font-serif font-bold text-base text-white mb-3 pb-2 border-b border-neutral-800">
+                            <div className="p-6 mb-6 bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
+                              <h4 className="font-serif font-bold text-base text-neutral-900 dark:text-white mb-3 pb-2 border-b border-neutral-200 dark:border-neutral-800">
                                 Review Summary
                               </h4>
                               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-                                <div className="p-3 bg-neutral-950 rounded border border-neutral-800/80">
-                                  <span className="text-[10px] text-neutral-400 uppercase block font-medium">Pages Ingested</span>
-                                  <span className="text-base font-bold text-white">{selectedContract.total_pages}</span>
+                                <div className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800/80">
+                                  <span className="text-[10px] text-neutral-500 dark:text-neutral-400 uppercase block font-medium">Pages Ingested</span>
+                                  <span className="text-base font-bold text-neutral-900 dark:text-white">{selectedContract.total_pages}</span>
                                 </div>
-                                <div className="p-3 bg-neutral-950 rounded border border-neutral-800/80">
-                                  <span className="text-[10px] text-neutral-400 uppercase block font-medium">Deviations Found</span>
-                                  <span className="text-base font-bold text-white">{auditReport.findings.length}</span>
+                                <div className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800/80">
+                                  <span className="text-[10px] text-neutral-500 dark:text-neutral-400 uppercase block font-medium">Deviations Found</span>
+                                  <span className="text-base font-bold text-neutral-900 dark:text-white">{auditReport.findings.length}</span>
                                 </div>
-                                <div className="p-3 bg-neutral-950 rounded border border-neutral-800/80">
-                                  <span className="text-[10px] text-neutral-400 uppercase block font-medium">Review Benchmark</span>
-                                  <span className="text-sm font-semibold text-neutral-200">Indian Contract Law Standard</span>
+                                <div className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800/80">
+                                  <span className="text-[10px] text-neutral-500 dark:text-neutral-400 uppercase block font-medium">Review Benchmark</span>
+                                  <span className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">Indian Contract Law Standard</span>
                                 </div>
-                                <div className="p-3 bg-neutral-950 rounded border border-neutral-800/80">
-                                  <span className="text-[10px] text-neutral-400 uppercase block font-medium">Storage Policy</span>
-                                  <span className="text-sm font-semibold text-neutral-200">
+                                <div className="p-3 bg-neutral-50 dark:bg-neutral-950 rounded border border-neutral-200 dark:border-neutral-800/80">
+                                  <span className="text-[10px] text-neutral-500 dark:text-neutral-400 uppercase block font-medium">Storage Policy</span>
+                                  <span className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
                                     {selectedContract.is_guest ? 'Temporary (24h Retention)' : 'Persistent Cloud Storage'}
                                   </span>
                                 </div>
@@ -683,14 +692,14 @@ export function App() {
                             </div>
 
                             {/* Priority Issues Preview */}
-                            <div className="p-6 bg-black border border-neutral-800 rounded-lg shadow-xs">
-                              <div className="flex items-center justify-between mb-4 pb-2 border-b border-neutral-800">
-                                <h4 className="font-serif font-bold text-base text-white">
+                            <div className="p-6 bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
+                              <div className="flex items-center justify-between mb-4 pb-2 border-b border-neutral-200 dark:border-neutral-800">
+                                <h4 className="font-serif font-bold text-base text-neutral-900 dark:text-white">
                                   Highest Priority Issues
                                 </h4>
                                 <button
                                   onClick={() => setActiveTab('findings')}
-                                  className="text-xs font-medium text-neutral-300 hover:text-white underline"
+                                  className="text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white underline"
                                 >
                                   View All Issues ({auditReport.findings.length}) →
                                 </button>
@@ -703,14 +712,14 @@ export function App() {
                           </>
                         ) : (
                           /* Not yet reviewed state */
-                          <div className="saas-card p-8 sm:p-12 text-center flex flex-col items-center justify-center bg-[#131418] border border-[#23252a] rounded-lg">
-                            <div className="w-12 h-12 rounded-full bg-neutral-800 flex items-center justify-center mb-4 text-neutral-300">
+                          <div className="p-8 sm:p-12 text-center flex flex-col items-center justify-center bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
+                            <div className="w-12 h-12 rounded-full bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 flex items-center justify-center mb-4 text-neutral-700 dark:text-neutral-300">
                               <FileSearch className="w-6 h-6" />
                             </div>
-                            <h3 className="font-serif font-bold text-lg text-neutral-100 mb-1">
+                            <h3 className="font-serif font-bold text-lg text-neutral-900 dark:text-neutral-100 mb-1">
                               Ready for Legal Review
                             </h3>
-                            <p className="text-xs text-neutral-400 max-w-md mx-auto mb-6 leading-relaxed">
+                            <p className="text-xs text-neutral-600 dark:text-neutral-400 max-w-md mx-auto mb-6 leading-relaxed">
                               {selectedContract.total_pages} pages parsed and indexed.
                               {!currentUser ? (
                                 <>
@@ -727,7 +736,7 @@ export function App() {
                               <button
                                 onClick={handleTriggerClauseDetection}
                                 disabled={isDetectingClauses}
-                                className="bg-[#1e1f26] hover:bg-[#252630] text-neutral-200 px-5 py-2.5 rounded-md text-xs font-semibold border border-[#2a2b34] shadow-xs transition flex items-center space-x-2"
+                                className="bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 px-5 py-2.5 rounded-md text-xs font-semibold border border-neutral-300 dark:border-neutral-700 shadow-xs transition flex items-center space-x-2"
                               >
                                 <ScanLine className={`w-3.5 h-3.5 ${isDetectingClauses ? 'animate-spin' : ''}`} />
                                 <span>{isDetectingClauses ? 'Detecting Clauses...' : 'Detect Key Clauses'}</span>
@@ -736,9 +745,9 @@ export function App() {
                               <button
                                 onClick={handleTriggerAudit}
                                 disabled={isAuditing}
-                                className="bg-white hover:bg-neutral-200 disabled:opacity-40 text-neutral-950 px-5 py-2.5 rounded-md text-xs font-semibold shadow-xs transition flex items-center space-x-2"
+                                className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 text-white dark:text-neutral-950 px-5 py-2.5 rounded-md text-xs font-semibold shadow-xs transition flex items-center space-x-2"
                               >
-                                {!currentUser && <Lock className="w-3.5 h-3.5 text-neutral-600" />}
+                                {!currentUser && <Lock className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-600" />}
                                 <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
                                 <span>{isAuditing ? 'Reviewing...' : 'Start Full Legal Audit'}</span>
                               </button>
@@ -767,15 +776,15 @@ export function App() {
                             onSelectCitation={handleSelectCitation}
                           />
                         ) : (
-                          <div className="saas-card p-8 text-center text-xs text-neutral-400 bg-[#131418] border border-[#23252a] rounded-lg">
+                          <div className="p-8 text-center text-xs text-neutral-600 dark:text-neutral-400 bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
                             <p className="mb-4">
                               Full legal risk analysis and redlines are generated during the complete audit.
                             </p>
                             <button
                               onClick={handleTriggerAudit}
-                              className="bg-white hover:bg-neutral-200 text-neutral-950 px-4 py-2 rounded-md font-semibold text-xs transition inline-flex items-center space-x-1.5"
+                              className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-neutral-950 px-4 py-2 rounded-md font-semibold text-xs transition inline-flex items-center space-x-1.5"
                             >
-                              {!currentUser && <Lock className="w-3 h-3 text-neutral-600" />}
+                              {!currentUser && <Lock className="w-3 h-3 text-neutral-400 dark:text-neutral-600" />}
                               <span>{currentUser ? 'Run Complete Audit' : 'Sign In to Run Audit'}</span>
                             </button>
                           </div>
@@ -785,17 +794,17 @@ export function App() {
 
                     {/* Tab 4: EXECUTIVE BRIEF */}
                     {activeTab === 'summary' && (
-                      <div className="p-6 bg-black border border-neutral-800 rounded-lg shadow-xs">
-                        <div className="p-3 bg-neutral-950 border border-neutral-800 rounded-md mb-6 text-xs text-neutral-300 leading-relaxed">
-                          <span className="font-semibold text-white">Executive Summary:</span> Key commercial provisions, obligations, and risk assessment for legal counsel.
+                      <div className="p-6 bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
+                        <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-md mb-6 text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                          <span className="font-semibold text-neutral-950 dark:text-white">Executive Summary:</span> Key commercial provisions, obligations, and risk assessment for legal counsel.
                         </div>
 
-                        <h3 className="font-serif font-bold text-xl text-white mb-3">
+                        <h3 className="font-serif font-bold text-xl text-neutral-950 dark:text-white mb-3">
                           Executive Summary
                         </h3>
-                        <div className="text-xs text-neutral-200 leading-relaxed space-y-4 whitespace-pre-line font-sans">
+                        <div className="text-xs text-neutral-800 dark:text-neutral-200 leading-relaxed space-y-4 whitespace-pre-line font-sans">
                           {auditReport?.executive_summary ? (
-                            <div className="bg-neutral-950 p-5 rounded-md border border-neutral-800 font-sans leading-relaxed text-neutral-200">
+                            <div className="bg-neutral-50 dark:bg-neutral-950 p-5 rounded-md border border-neutral-200 dark:border-neutral-800 font-sans leading-relaxed text-neutral-800 dark:text-neutral-200">
                               {auditReport.executive_summary}
                             </div>
                           ) : (
@@ -809,41 +818,41 @@ export function App() {
 
                     {/* Tab 5: METADATA & INGESTION */}
                     {activeTab === 'metadata' && (
-                      <div className="p-6 space-y-4 bg-black border border-neutral-800 rounded-lg shadow-xs">
-                        <h3 className="font-serif font-bold text-lg text-white mb-2 flex items-center space-x-2">
-                          <Layers className="w-4 h-4 text-neutral-400" />
+                      <div className="p-6 space-y-4 bg-white dark:bg-black border border-neutral-200 dark:border-neutral-800 rounded-lg shadow-xs">
+                        <h3 className="font-serif font-bold text-lg text-neutral-950 dark:text-white mb-2 flex items-center space-x-2">
+                          <Layers className="w-4 h-4 text-neutral-500 dark:text-neutral-400" />
                           <span>Document Details</span>
                         </h3>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-mono">
-                          <div className="bg-neutral-950 p-3.5 rounded border border-neutral-800">
-                            <span className="text-[10px] text-neutral-400 block uppercase font-sans">Document ID</span>
-                            <span className="text-neutral-200 truncate block mt-0.5">{selectedContract.id}</span>
+                          <div className="bg-neutral-50 dark:bg-neutral-950 p-3.5 rounded border border-neutral-200 dark:border-neutral-800">
+                            <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block uppercase font-sans">Document ID</span>
+                            <span className="text-neutral-800 dark:text-neutral-200 truncate block mt-0.5">{selectedContract.id}</span>
                           </div>
-                          <div className="bg-neutral-950 p-3.5 rounded border border-neutral-800">
-                            <span className="text-[10px] text-neutral-400 block uppercase font-sans">Total Pages</span>
-                            <span className="text-neutral-200 block mt-0.5">{selectedContract.total_pages} Pages</span>
+                          <div className="bg-neutral-50 dark:bg-neutral-950 p-3.5 rounded border border-neutral-200 dark:border-neutral-800">
+                            <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block uppercase font-sans">Total Pages</span>
+                            <span className="text-neutral-800 dark:text-neutral-200 block mt-0.5">{selectedContract.total_pages} Pages</span>
                           </div>
-                          <div className="bg-neutral-950 p-3.5 rounded border border-neutral-800">
-                            <span className="text-[10px] text-neutral-400 block uppercase font-sans">Workflow Mode</span>
-                            <span className="text-neutral-200 block mt-0.5">
+                          <div className="bg-neutral-50 dark:bg-neutral-950 p-3.5 rounded border border-neutral-200 dark:border-neutral-800">
+                            <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block uppercase font-sans">Workflow Mode</span>
+                            <span className="text-neutral-800 dark:text-neutral-200 block mt-0.5">
                               {selectedContract.is_guest ? 'Guest (Temporary TTL)' : 'Authenticated (Persistent)'}
                             </span>
                           </div>
-                          <div className="bg-neutral-950 p-3.5 rounded border border-neutral-800">
-                            <span className="text-[10px] text-neutral-400 block uppercase font-sans">Cloud Storage</span>
+                          <div className="bg-neutral-50 dark:bg-neutral-950 p-3.5 rounded border border-neutral-200 dark:border-neutral-800">
+                            <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block uppercase font-sans">Cloud Storage</span>
                             {selectedContract.cloudinary_url ? (
                               <a
                                 href={selectedContract.cloudinary_url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-neutral-200 underline block truncate mt-0.5 font-sans hover:text-white"
+                                className="text-neutral-800 dark:text-neutral-200 underline block truncate mt-0.5 font-sans hover:text-black dark:hover:text-white"
                                 title="View Cloudinary asset"
                               >
                                 Cloudinary Raw Asset →
                               </a>
                             ) : (
-                              <span className="text-neutral-400 block mt-0.5 font-sans">Local Temporary Storage</span>
+                              <span className="text-neutral-500 dark:text-neutral-400 block mt-0.5 font-sans">Local Temporary Storage</span>
                             )}
                           </div>
                         </div>
@@ -851,7 +860,7 @@ export function App() {
                         <div className="pt-4 flex justify-between items-center">
                           <button
                             onClick={() => setShowDeleteModal(true)}
-                            className="flex items-center space-x-1.5 text-xs text-red-400 hover:text-red-300 transition"
+                            className="flex items-center space-x-1.5 text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>Delete Contract</span>
@@ -860,7 +869,7 @@ export function App() {
                           <button
                             onClick={handleReindex}
                             disabled={isReindexing}
-                            className="flex items-center space-x-2 text-xs font-medium bg-neutral-800 hover:bg-neutral-700 text-neutral-200 px-4 py-2 rounded-md border border-neutral-700 transition"
+                            className="flex items-center space-x-2 text-xs font-medium bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 px-4 py-2 rounded-md border border-neutral-300 dark:border-neutral-700 transition"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${isReindexing ? 'animate-spin' : ''}`} />
                             <span>{isReindexing ? 'Refreshing...' : 'Re-index Document'}</span>
@@ -902,22 +911,22 @@ export function App() {
 
       {/* Delete Confirmation Modal */}
       {showDeleteModal && selectedContract && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-[#16171b] border border-[#27272f] rounded-lg max-w-md w-full p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center space-x-3 text-red-400 mb-3">
+        <div className="fixed inset-0 z-50 bg-black/60 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-[#16171b] border border-neutral-200 dark:border-[#27272f] rounded-lg max-w-md w-full p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center space-x-3 text-red-600 dark:text-red-400 mb-3">
               <ShieldAlert className="w-6 h-6 shrink-0" />
-              <h3 className="font-serif font-bold text-lg text-neutral-100">
+              <h3 className="font-serif font-bold text-lg text-neutral-900 dark:text-neutral-100">
                 Permanently Delete Document?
               </h3>
             </div>
-            <p className="text-xs text-neutral-300 leading-relaxed mb-6">
+            <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed mb-6">
               This will permanently delete <strong>{selectedContract.filename}</strong>, along with all associated vector embeddings from Qdrant, cloud backups on Cloudinary, and review findings. This action cannot be undone.
             </p>
             <div className="flex justify-end space-x-3">
               <button
                 onClick={() => setShowDeleteModal(false)}
                 disabled={isDeleting}
-                className="px-4 py-2 text-xs font-medium rounded-md text-neutral-300 hover:text-white bg-neutral-800 hover:bg-neutral-700 transition"
+                className="px-4 py-2 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition"
               >
                 Cancel
               </button>

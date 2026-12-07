@@ -1,0 +1,75 @@
+// Grafana Alloy ships Docker stdout/stderr to Grafana Cloud Loki and scrapes
+// the FastAPI Prometheus endpoint for remote_write to Grafana Cloud Metrics.
+discovery.docker "compose" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+}
+
+discovery.relabel "docker_logs" {
+  targets = discovery.docker.compose.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "alloy"
+    action        = "drop"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service_name"
+  }
+}
+
+loki.process "docker_logs" {
+  forward_to = [loki.write.grafana_cloud.receiver]
+
+  stage.static_labels {
+    values = {
+      environment = sys.env("ENVIRONMENT"),
+      source      = "docker",
+    }
+  }
+}
+
+loki.source.docker "compose" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.docker_logs.output
+  refresh_interval = "10s"
+  forward_to    = [loki.process.docker_logs.receiver]
+  labels = { job = "docker" }
+}
+
+loki.write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_LOKI_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_LOKI_USER")
+      password = sys.env("GRAFANA_CLOUD_LOKI_TOKEN")
+    }
+  }
+}
+
+prometheus.scrape "fastapi" {
+  targets         = [{ __address__ = "backend:8000", job = "legal-contract-analyzer-api" }]
+  scrape_interval = "15s"
+  metrics_path    = "/metrics"
+  authorization {
+    type        = "Bearer"
+    credentials = sys.env("PROMETHEUS_METRICS_TOKEN")
+  }
+  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = sys.env("GRAFANA_CLOUD_PROMETHEUS_URL")
+    basic_auth {
+      username = sys.env("GRAFANA_CLOUD_PROMETHEUS_USER")
+      password = sys.env("GRAFANA_CLOUD_PROMETHEUS_TOKEN")
+    }
+  }
+}

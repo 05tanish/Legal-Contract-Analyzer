@@ -32,6 +32,7 @@ class UserLoginRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     credential: Optional[str] = None
+    access_token: Optional[str] = None
     email: Optional[str] = None
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None

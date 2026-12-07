@@ -44,6 +44,7 @@ openai>=1.51.0
 
 # Observability
 langfuse>=2.50.0
+prometheus-client>=0.21.0
 # ragas pulls in torch+transformers which causes OOM on Render free tier (512MB RAM)
 # ragas>=0.2.1  # <- uncomment ONLY for local evaluation runs
 

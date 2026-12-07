@@ -1,5 +1,13 @@
 from celery import Celery
+from celery.signals import setup_logging
 from app.core.config import settings
+from app.core.observability import configure_logging
+
+
+@setup_logging.connect
+def configure_celery_logging(**_kwargs):
+    """Send worker logs to stdout using the same JSON schema as the API."""
+    configure_logging()
 
 celery = Celery(
     "legal_contract_worker",

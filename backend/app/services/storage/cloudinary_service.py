@@ -53,7 +53,7 @@ class CloudinaryService:
             return None
 
         if not os.path.exists(file_path):
-            logger.error(f"Cannot upload to Cloudinary: file does not exist at {file_path}")
+            logger.error("Cannot upload to Cloudinary: source file is missing.")
             return None
 
         try:
@@ -67,7 +67,7 @@ class CloudinaryService:
             if public_id:
                 upload_kwargs["public_id"] = public_id
 
-            logger.info(f"Uploading '{os.path.basename(file_path)}' to Cloudinary folder '{folder}'...")
+            logger.info("Uploading document to Cloudinary.")
             
             # Execute synchronous SDK call in thread
             result = await asyncio.to_thread(
@@ -77,12 +77,11 @@ class CloudinaryService:
             )
 
             secure_url = result.get("secure_url")
-            assigned_public_id = result.get("public_id")
-            logger.info(f"Successfully uploaded to Cloudinary: {secure_url} (public_id: {assigned_public_id})")
+            logger.info("Document uploaded to Cloudinary successfully.")
             return secure_url
 
-        except Exception as e:
-            logger.error(f"Cloudinary upload failed for '{file_path}': {e}. Falling back to local storage.")
+        except Exception:
+            logger.error("Cloudinary upload failed. Falling back to local storage.")
             return None
 
     async def upload_document(
@@ -117,8 +116,8 @@ class CloudinaryService:
                 "secure_url": result.get("secure_url"),
                 "public_id": result.get("public_id")
             }
-        except Exception as e:
-            logger.error(f"Cloudinary document upload failed: {e}")
+        except Exception:
+            logger.error("Cloudinary document upload failed.")
             return None
 
     async def delete_file(self, public_id: str, resource_type: str = "raw") -> bool:
@@ -131,7 +130,7 @@ class CloudinaryService:
             return True
 
         try:
-            logger.info(f"Deleting asset '{public_id}' (resource_type={resource_type}) from Cloudinary...")
+            logger.info("Deleting document asset from Cloudinary.")
             result = await asyncio.to_thread(
                 cloudinary.uploader.destroy,
                 public_id,
@@ -140,13 +139,13 @@ class CloudinaryService:
             )
             status = result.get("result")
             if status in ("ok", "not found"):
-                logger.info(f"Cloudinary delete completed for {public_id}: {status}")
+                logger.info("Cloudinary delete completed: %s", status)
                 return True
             else:
-                logger.warning(f"Cloudinary destroy returned unexpected status for {public_id}: {status}")
+                logger.warning("Cloudinary destroy returned unexpected status: %s", status)
                 return False
-        except Exception as e:
-            logger.error(f"Error deleting file '{public_id}' from Cloudinary: {e}")
+        except Exception:
+            logger.error("Error deleting document from Cloudinary.")
             return False
 
     async def download_file(self, file_url: str, destination_path: str) -> bool:
@@ -160,13 +159,13 @@ class CloudinaryService:
                 if resp.status_code == 200:
                     with open(destination_path, "wb") as f:
                         f.write(resp.content)
-                    logger.info(f"Downloaded contract from Cloudinary to {destination_path}")
+                    logger.info("Downloaded document from Cloudinary.")
                     return True
                 else:
-                    logger.warning(f"Failed to download from Cloudinary ({resp.status_code}): {file_url}")
+                    logger.warning("Failed to download from Cloudinary (HTTP %s).", resp.status_code)
                     return False
-        except Exception as e:
-            logger.error(f"Error downloading file from Cloudinary: {e}")
+        except Exception:
+            logger.error("Error downloading document from Cloudinary.")
             return False
 
 cloudinary_service = CloudinaryService()

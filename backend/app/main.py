@@ -30,22 +30,21 @@ if 'packaging' not in sys.modules:
             except Exception:
                 pass
 
-from fastapi import FastAPI, Depends, Request, Response
+from fastapi import FastAPI, Depends, Request, Response, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 import asyncio
 import logging
+import secrets
 
 from app.core.config import settings
+from app.core.observability import RequestObservabilityMiddleware, configure_logging, metrics_response
 from app.db.session import engine, Base, get_db
 import app.db.models  # Ensures all ORM models are registered with Base.metadata
 
-# Setup logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
-)
+# JSON to stdout is collected by Grafana Alloy from the Docker log driver.
+configure_logging(os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("legal_contract_analyzer")
 
 async def periodic_guest_cleanup_worker():
@@ -139,6 +138,22 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan
 )
+
+# Register before app routes so every API response, including failures, is measured.
+app.add_middleware(RequestObservabilityMiddleware)
+
+
+@app.get("/metrics", include_in_schema=False)
+async def prometheus_metrics(request: Request):
+    """Expose metrics only to a caller with the configured scrape token."""
+    token = settings.PROMETHEUS_METRICS_TOKEN
+    if not token:
+        raise HTTPException(status_code=503, detail="Metrics endpoint is not configured")
+    # Read the bearer token directly from the header; never log it.
+    supplied = request.headers.get("authorization", "")
+    if not secrets.compare_digest(supplied, f"Bearer {token}"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return metrics_response()
 
 # CORS Middleware (Allows localhost, Vercel, Render, Railway, and production domains)
 _cors_origins = list(settings.CORS_ORIGINS) if hasattr(settings, "CORS_ORIGINS") else ["*"]

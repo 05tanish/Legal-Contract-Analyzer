@@ -146,23 +146,23 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
         </div>
       </div>
 
-      {/* Executive Summary Snippet (Black card styling) */}
+      {/* Executive Summary Snippet */}
       {audit.executive_summary && (
-        <div className="mt-5 p-4 rounded-lg bg-black border border-neutral-800 shadow-xs">
+        <div className="mt-5 p-4 rounded-lg bg-neutral-50 dark:bg-black border border-neutral-200 dark:border-neutral-800 shadow-xs">
           <div className="flex items-center justify-between mb-2">
-            <h5 className="font-semibold text-xs text-white uppercase tracking-wider">
+            <h5 className="font-semibold text-xs text-neutral-900 dark:text-white uppercase tracking-wider">
               Executive Summary
             </h5>
             <button
               onClick={handleCopySummary}
-              className="flex items-center space-x-1 text-xs text-neutral-400 hover:text-white transition"
+              className="flex items-center space-x-1 text-xs text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition"
               title="Copy executive summary"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-neutral-400" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />}
               <span>{copied ? 'Copied' : 'Copy Summary'}</span>
             </button>
           </div>
-          <p className="text-xs text-neutral-300 leading-relaxed line-clamp-3 font-sans">
+          <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed line-clamp-3 font-sans">
             {audit.executive_summary}
           </p>
         </div>

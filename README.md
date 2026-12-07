@@ -180,3 +180,4 @@ PYTHONPATH=backend python3 backend/evals/run_ragas_eval.py
 ## 📄 Architecture & System Design
 - **Engineered for High-Stakes Compliance**: Features automated playbook auditing, cross-encoder reranking, and citation verification guardrails.
 - **Designed for Scale**: Decoupled asynchronous Celery worker pipelines, Qdrant vector index, and responsive React 19 split-screen UI.
+- **Grafana Cloud Observability**: JSON application/worker logs via Loki and FastAPI request metrics via Prometheus remote_write. See [the deployment and operations guide](docs/observability-grafana-cloud.md).

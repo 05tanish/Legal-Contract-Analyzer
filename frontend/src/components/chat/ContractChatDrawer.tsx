@@ -144,9 +144,9 @@ export const ContractChatDrawer: React.FC<ContractChatDrawerProps> = ({
       </div>
 
       {/* Legal Guardrail & Informational Guidance Banner */}
-      <div className="bg-neutral-900 border-b border-neutral-800 px-4 py-1.5 text-[10px] text-neutral-400 flex items-center justify-between">
+      <div className="bg-neutral-100 dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 px-4 py-1.5 text-[10px] text-neutral-600 dark:text-neutral-400 flex items-center justify-between">
         <span>Informational Legal Guidance. Not formal attorney representation.</span>
-        <span className="font-mono text-neutral-400">Indian Law Corpus</span>
+        <span className="font-mono text-neutral-500 dark:text-neutral-400">Indian Law Corpus</span>
       </div>
 
       {/* Mode Selector Tabs */}
