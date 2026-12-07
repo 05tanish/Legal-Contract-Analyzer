@@ -248,7 +248,10 @@ if _frontend_dist:
         target_file = os.path.join(_frontend_dist, full_path)
         if os.path.exists(target_file) and os.path.isfile(target_file):
             return FileResponse(target_file)
-        return FileResponse(os.path.join(_frontend_dist, "index.html"))
+        return FileResponse(
+            os.path.join(_frontend_dist, "index.html"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+        )
 else:
     from fastapi.responses import JSONResponse
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
