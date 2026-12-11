@@ -1,5 +1,5 @@
 """
-LexAI – Legal Contract Intelligence Platform Launcher
+ContractIQ – Legal Contract Intelligence Platform Launcher
 ======================================================
 Usage:
   python run.py             # Starts FastAPI backend (port 8000)
@@ -44,7 +44,7 @@ if 'packaging' not in sys.modules:
 def start_backend(host="127.0.0.1", port=8000, reload=True):
     import uvicorn
     print("=" * 60)
-    print("  LexAI Backend Starting...")
+    print("  ContractIQ Backend Starting...")
     print(f"  API Documentation:  http://localhost:{port}/docs")
     print(f"  Health Check:       http://localhost:{port}/health")
     print("=" * 60)
@@ -68,7 +68,7 @@ def start_worker():
     celery.worker_main(["worker", "--loglevel=info", "--concurrency=2"])
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="LexAI Platform Launcher")
+    parser = argparse.ArgumentParser(description="ContractIQ Platform Launcher")
     parser.add_argument("--seed", action="store_true", help="Seed Indian legal knowledge base")
     parser.add_argument("--ingest", action="store_true", help="Ingest official Constitution PDF")
     parser.add_argument("--pdf", type=str, default=None, help="Custom PDF path for ingestion")

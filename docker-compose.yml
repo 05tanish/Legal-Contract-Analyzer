@@ -1,7 +1,7 @@
 version: '3.9'
 
 # ==============================================================================
-# LexAI – Legal Contract Intelligence Platform
+# ContractIQ – Legal Contract Intelligence Platform
 # Cloud-Native Compose (Qdrant Cloud + Redis Upstash + Neon PostgreSQL)
 # Only Postgres runs locally in Docker; Qdrant and Redis are cloud services.
 # ==============================================================================
