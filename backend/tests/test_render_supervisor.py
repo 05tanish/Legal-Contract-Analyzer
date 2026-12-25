@@ -66,7 +66,7 @@ def test_supervisor_starts_both_processes_and_shuts_down_gracefully_without_orph
     api_script = "\n".join([
         "import json, os, signal, time",
         f"open({str(api_pid_file)!r}, 'w').write(str(os.getpid()))",
-        f"open({str(env_file)!r}, 'w').write(json.dumps({{'shared': os.environ.get('SHARED_CFG'), 'unbuf': os.environ.get('PYTHONUNBUFFERED')}}))",
+        f"open({str(env_file)!r}, 'w').write(json.dumps({{'shared': os.environ.get('SHARED_CFG'), 'unbuf': os.environ.get('PYTHONUNBUFFERED'), 'shared_uploads': os.environ.get('INDEXING_SHARED_UPLOADS')}}))",
         "signal.signal(signal.SIGTERM, lambda *_: exit(0))",
         "print('api_stdout_ready', flush=True)",
         "while True:",
@@ -108,7 +108,11 @@ def test_supervisor_starts_both_processes_and_shuts_down_gracefully_without_orph
         api_pid = int(api_pid_file.read_text().strip())
         worker_pid = int(worker_pid_file.read_text().strip())
         assert api_pid != worker_pid
-        assert json.loads(env_file.read_text()) == {"shared": "render-shared-secret", "unbuf": "1"}
+        assert json.loads(env_file.read_text()) == {
+            "shared": "render-shared-secret",
+            "unbuf": "1",
+            "shared_uploads": "true",
+        }
 
         proc.send_signal(signal.SIGTERM)
         out, _ = proc.communicate(timeout=10)

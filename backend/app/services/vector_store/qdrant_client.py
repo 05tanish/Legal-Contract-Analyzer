@@ -170,6 +170,21 @@ class QdrantService:
         ).count
         acknowledged = settings.QDRANT_EXPECTED_EMBEDDING_FINGERPRINT
         if count and acknowledged != expected:
+            # Handle concurrent startup race where another process upserts the marker
+            # between our initial retrieve() and count() calls.
+            rechecked = self.client.retrieve(
+                collection_name=collection_name, ids=[marker_id], with_payload=True, with_vectors=False,
+                timeout=self._timeout_seconds(),
+            )
+            if rechecked:
+                actual = (rechecked[0].payload or {}).get("embedding_fingerprint")
+                if actual != expected:
+                    raise RuntimeError(
+                        f"Qdrant collection '{collection_name}' embedding fingerprint mismatch; "
+                        "configured model/preprocessing is incompatible and explicit reindexing is required"
+                    )
+                self._embedding_fingerprints[collection_name] = expected
+                return
             raise RuntimeError(
                 f"Qdrant collection '{collection_name}' has unmarked existing vectors. "
                 "Set QDRANT_EXPECTED_EMBEDDING_FINGERPRINT to the computed configured fingerprint "
