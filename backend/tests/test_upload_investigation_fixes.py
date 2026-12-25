@@ -281,3 +281,35 @@ def test_json_formatter_emits_worker_identity_fields():
     assert parsed["pid"] == 42
     assert parsed["hostname"] == "host-1"
     assert parsed["job_id"] == "job-99"
+
+
+def test_fast_pdf_parser_extracts_pages_and_headings_without_pymupdf4llm(tmp_path, monkeypatch):
+    import sys
+    import fitz
+    from app.services.ingestion.parser import DocumentParser
+
+    pdf_path = tmp_path / "fast.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_textbox(
+        fitz.Rect(50, 50, 550, 760),
+        "Section 1. Limitation of Liability\nAggregate liability shall not exceed twelve months of fees.",
+        fontsize=11,
+    )
+    p2 = doc.new_page()
+    p2.insert_textbox(
+        fitz.Rect(50, 50, 550, 760),
+        "ARTICLE 2 Termination\nEither party may terminate with 30 days prior written notice.",
+        fontsize=11,
+    )
+    doc.save(str(pdf_path))
+    doc.close()
+
+    monkeypatch.setattr(settings, "PDF_PARSER_MODE", "fast")
+    monkeypatch.setitem(sys.modules, "pymupdf4llm", None)
+
+    parsed = DocumentParser.parse_pdf(str(pdf_path), "req-fast-parse")
+    assert parsed["total_pages"] == 2
+    assert "Limitation of Liability" in parsed["pages"][0]["content"]
+    assert any("Section 1" in h for h in parsed["pages"][0]["headings"])
+    assert any("ARTICLE 2" in h for h in parsed["pages"][1]["headings"])

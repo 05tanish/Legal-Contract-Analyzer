@@ -94,7 +94,7 @@ async def process_next_indexing_job(worker_id: str) -> bool:
             "stage": "indexing_lease_validation",
         })
     except Exception as exc:
-        stage = exc.stage if isinstance(exc, ContractIndexingError) else "worker_execution"
+        stage = exc.stage if isinstance(exc, ContractIndexingError) else f"worker_execution:{type(exc).__name__}"[:100]
         logger.exception("indexing_job_attempt_failed", extra={
             "request_id": job["request_id"], "contract_id": job["contract_id"],
             "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),

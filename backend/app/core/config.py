@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     INDEXING_WORKER_POLL_SECONDS: float = 2.0
     INDEXING_ORPHAN_RECOVERY_SECONDS: int = 300
     INDEXING_SHARED_UPLOADS: bool = False
+    # "fast" uses raw PyMuPDF text extraction (~120x faster and far lower RAM than
+    # pymupdf4llm layout analysis on small cloud containers). Set "layout" to opt in.
+    PDF_PARSER_MODE: str = "fast"
 
     # Audits use a committed DB lease, renewed separately from graph queries.
     AUDIT_LEASE_SECONDS: int = 180
