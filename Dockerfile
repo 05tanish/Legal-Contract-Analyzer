@@ -48,5 +48,6 @@ ENV PORT=10000
 EXPOSE 10000
 
 WORKDIR /app/backend
-CMD ["sh", "-c", "echo 'Binding to port '${PORT:-10000} && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000} --workers 1"]
+# Run FastAPI (Uvicorn) and one PostgreSQL indexing worker under one supervisor.
+CMD ["python", "/app/backend/scripts/start_render_service.py"]
 

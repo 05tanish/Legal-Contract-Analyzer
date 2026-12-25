@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # For legacy non-empty collections, set this to the computed fingerprint
     # only after confirming their vectors were produced by the same space.
     QDRANT_EXPECTED_EMBEDDING_FINGERPRINT: str = ""
-    QDRANT_OPERATION_TIMEOUT_SECONDS: float = 10.0
+    QDRANT_OPERATION_TIMEOUT_SECONDS: int = 10
     QDRANT_UPSERT_BATCH_SIZE: int = 100
     QDRANT_MAX_RETRIES: int = 2
 

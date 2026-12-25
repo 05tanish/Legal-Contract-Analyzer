@@ -551,3 +551,41 @@ async def test_sse_stream_deduplicates_progress_embeds_report_and_releases_lease
         assert final_contract.audit_lease_owner is None
 
     await engine.dispose()
+
+
+def test_qdrant_service_coerces_float_timeout_to_int(monkeypatch):
+    from app.services.vector_store import qdrant_client as qc_mod
+
+    observed_timeouts = []
+
+    class DummyClient:
+        def __init__(self, *args, timeout=None, **kwargs):
+            observed_timeouts.append(("init", timeout))
+
+        def get_collections(self):
+            return SimpleNamespace(collections=[
+                SimpleNamespace(name=settings.QDRANT_COLLECTION_NAME),
+                SimpleNamespace(name=settings.QDRANT_LEGAL_COLLECTION_NAME),
+            ])
+
+        def get_collection(self, collection_name):
+            return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(
+                vectors=SimpleNamespace(size=settings.EMBEDDING_DIMENSIONS, distance="Cosine")
+            )))
+
+        def retrieve(self, *, timeout=None, **_kwargs):
+            observed_timeouts.append(("retrieve", timeout))
+            return [SimpleNamespace(payload={"embedding_fingerprint": qc_mod.embedding_space_fingerprint()})]
+
+    monkeypatch.setattr(settings, "QDRANT_URL", "https://example-qdrant.cloud")
+    monkeypatch.setattr(settings, "QDRANT_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test-valid-key")
+    monkeypatch.setattr(settings, "QDRANT_OPERATION_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(qc_mod, "QdrantClient", DummyClient)
+
+    qc_mod.QdrantService()
+    assert observed_timeouts
+    for label, timeout_val in observed_timeouts:
+        assert type(timeout_val) is int, f"{label} timeout must be int, got {type(timeout_val)}"
+        assert int(str(timeout_val)) == 10
