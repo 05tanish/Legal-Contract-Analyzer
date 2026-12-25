@@ -1,4 +1,4 @@
-from typing import TypedDict, List, Dict, Any, Optional
+from typing import TypedDict, List, Dict, Any, Optional, NotRequired
 from app.schemas.audit import ExtractedFinding
 
 class ContractAuditState(TypedDict):
@@ -18,3 +18,6 @@ class ContractAuditState(TypedDict):
     executive_summary: str
     query_mode: Optional[str] # CONTRACT_ONLY, LEGAL_ONLY, HYBRID
     error: Optional[str]
+    request_id: NotRequired[str]
+    audit_id: NotRequired[str]
+    failed_extraction_rules: NotRequired[List[str]]

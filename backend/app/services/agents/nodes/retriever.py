@@ -1,49 +1,54 @@
+import asyncio
+import logging
+
+from app.core.config import settings
+from app.core.observability import profile_stage
 from app.services.agents.state import ContractAuditState
 from app.services.rag.hybrid_search import hybrid_search_engine
 from app.services.rag.reranker import legal_reranker
-import logging
 
 logger = logging.getLogger(__name__)
 
+
 async def retriever_node(state: ContractAuditState):
-    """
-    Decomposes playbook rules into targeted retrieval queries,
-    runs Hybrid Search (Dense + BM25) + Cross-Encoder Reranker,
-    and enriches matches with Parent Section context.
-    """
+    """Run bounded hybrid searches with lexical reranking and shared per-audit BM25."""
     contract_id = state["contract_id"]
     rules = state.get("playbook_rules", [])
     all_chunks = state.get("all_chunks", [])
     parent_map = state.get("parent_chunks_map", {})
+    request_id = state.get("request_id", "unknown")
+    audit_id = state.get("audit_id", "unknown")
 
-    retrieved_contexts = {}
+    with profile_stage("bm25_index_build", request_id, audit_id=audit_id, item_count=len(all_chunks)):
+        sparse_index = hybrid_search_engine.build_sparse_index(all_chunks)
 
-    for rule in rules:
+    semaphore = asyncio.Semaphore(max(1, settings.RETRIEVAL_MAX_CONCURRENCY))
+
+    async def retrieve_one(rule):
         category = rule.get("category", "")
-        unacceptable = " ".join(rule.get("unacceptable_triggers", []))
-        query = f"{category} {rule.get('standard_requirement', '')} {unacceptable}"
+        with profile_stage("query_construction", request_id, audit_id=audit_id):
+            unacceptable = " ".join(rule.get("unacceptable_triggers", []))
+            query = f"{category} {rule.get('standard_requirement', '')} {unacceptable}"
+        async with semaphore:
+            candidates = await hybrid_search_engine.search(
+                query=query,
+                contract_id=contract_id,
+                all_contract_chunks=all_chunks,
+                top_k=15,
+                sparse_index=sparse_index,
+                request_id=request_id,
+                audit_id=audit_id,
+            )
+        with profile_stage("lexical_reranking", request_id, audit_id=audit_id, item_count=len(candidates)):
+            reranked = legal_reranker.rerank(query=query, candidates=candidates, top_n=4)
+        with profile_stage("parent_context_enrichment", request_id, audit_id=audit_id, item_count=len(reranked)):
+            for item in reranked:
+                parent_id = item.get("parent_id")
+                item["parent_full_text"] = parent_map.get(parent_id, item["content"])
+        return category, reranked
 
-        # 1. Run Hybrid Search
-        candidates = await hybrid_search_engine.search(
-            query=query,
-            contract_id=contract_id,
-            all_contract_chunks=all_chunks,
-            top_k=15
-        )
-
-        # 2. Run Cross-Encoder Reranker
-        reranked = legal_reranker.rerank(query=query, candidates=candidates, top_n=4)
-
-        # 3. Inject full Parent Context if available for high-context LLM analysis
-        for item in reranked:
-            pid = item.get("parent_id")
-            if pid and pid in parent_map:
-                item["parent_full_text"] = parent_map[pid]
-            else:
-                item["parent_full_text"] = item["content"]
-
-        retrieved_contexts[category] = reranked
-
-    logger.info(f"Retriever Node: Retrieved & reranked context for {len(rules)} playbook rules.")
+    # gather preserves playbook rule order; semaphore caps provider and Qdrant load.
+    results = await asyncio.gather(*(retrieve_one(rule) for rule in rules))
+    retrieved_contexts = {category: contexts for category, contexts in results}
+    logger.info("retrieval_completed", extra={"request_id": request_id, "audit_id": audit_id, "item_count": len(results)})
     return {"retrieved_contexts": retrieved_contexts}
-

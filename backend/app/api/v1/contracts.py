@@ -2,7 +2,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, delete
+from sqlalchemy import select, and_, delete, func
 from typing import List, Optional
 from datetime import datetime, timedelta
 import os
@@ -10,6 +10,7 @@ import re
 import uuid
 import logging
 import aiofiles
+import asyncio
 
 from app.core.config import settings
 from app.db.session import get_db
@@ -28,6 +29,7 @@ from app.services.embedding.embedder import embedding_service
 from app.services.vector_store.qdrant_client import qdrant_service
 from app.services.storage.cloudinary_service import cloudinary_service
 from app.services.clause_detection.detector import clause_detector
+from app.core.observability import profile_stage
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +51,13 @@ async def upload_contract(
     - If user is guest: assigns temporary session ID and TTL (expires_at).
     - Stores PDF in Cloudinary and chunks in relational DB & Qdrant.
     """
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=400,
-            detail="Please select a valid PDF file. Other file types are not currently supported."
-        )
+    request_id = getattr(request.state, "request_id", "unknown")
+    with profile_stage("upload_validation", request_id):
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=400,
+                detail="Please select a valid PDF file. Other file types are not currently supported."
+            )
 
     # 1. Determine user identity & session
     current_user: Optional[User] = await get_current_user_optional(auth, db)
@@ -70,23 +74,39 @@ async def upload_contract(
     os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
     # Sanitize filename to avoid path traversal and special char issues
     safe_filename = re.sub(r'[^a-zA-Z0-9_.\-]', '_', file.filename)
-    file_path = os.path.abspath(os.path.join(settings.UPLOAD_DIR, safe_filename))
+    file_path = os.path.abspath(os.path.join(settings.UPLOAD_DIR, f"{uuid.uuid4()}_{safe_filename}"))
 
-    # Read file bytes once into memory
-    content = await file.read()
-
-    # Save uploaded file locally
-    async with aiofiles.open(file_path, "wb") as buffer:
-        await buffer.write(content)
+    # Stream to disk in bounded blocks instead of holding the entire upload in RAM.
+    bytes_written = 0
+    with profile_stage("upload_file_read_and_store", request_id):
+        async with aiofiles.open(file_path, "wb") as buffer:
+            while block := await file.read(1024 * 1024):
+                bytes_written += len(block)
+                if bytes_written > settings.MAX_FILE_SIZE_MB * 1024 * 1024:
+                    await buffer.close()
+                    os.remove(file_path)
+                    raise HTTPException(status_code=413, detail="The PDF exceeds the maximum upload size.")
+                await buffer.write(block)
 
     # 2. Parse document structure using layout-aware parser
     try:
-        parsed_doc = DocumentParser.parse_pdf(file_path)
+        with profile_stage("upload_pdf_parse", request_id):
+            parsed_doc = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id)
     except Exception as e:
         logger.error(f"Error parsing PDF {file.filename}: {e}")
         raise HTTPException(
             status_code=500,
             detail="We were unable to read this PDF document. Please make sure the file is not password-protected or corrupted."
+        )
+
+    if parsed_doc["total_pages"] == 0 or not any(page.get("content", "").strip() for page in parsed_doc["pages"]):
+        try:
+            os.remove(file_path)
+        except OSError:
+            pass
+        raise HTTPException(
+            status_code=422,
+            detail="No selectable text was found in this PDF. OCR is not configured; upload a searchable PDF to continue.",
         )
 
     # 3. Create Contract DB record (status=PROCESSING until fully saved)
@@ -102,38 +122,46 @@ async def upload_contract(
         guest_session_id=guest_session_id if is_guest_upload else None,
         expires_at=expires_at
     )
-    db.add(contract)
-    await db.commit()
-    await db.refresh(contract)
+    with profile_stage("upload_contract_persistence", request_id):
+        db.add(contract)
+        await db.commit()
+        await db.refresh(contract)
 
     # 4. Cloudinary upload FIRST - before heavy embedding so PDF is persisted
     #    even if the container gets OOM-killed during embedding.
     try:
         clean_name = re.sub(r'[^a-zA-Z0-9_.\-]', '_', file.filename)
         public_id = f"{contract.id}_{os.path.splitext(clean_name)[0]}"
-        cloud_info = await cloudinary_service.upload_document(
-            file_path=file_path,
-            public_id=public_id,
-            folder="guest_contracts" if is_guest_upload else "contracts"
-        )
+        with profile_stage("upload_cloudinary", request_id):
+            cloud_info = await cloudinary_service.upload_document(
+                file_path=file_path,
+                public_id=public_id,
+                folder="guest_contracts" if is_guest_upload else "contracts"
+            )
         if cloud_info:
             contract.cloudinary_url = cloud_info.get("secure_url")
             contract.cloudinary_public_id = cloud_info.get("public_id")
             await db.commit()
-            logger.info(f"Contract {contract.id} stored in Cloudinary: {contract.cloudinary_url}")
+            logger.info("Contract %s stored in Cloudinary", contract.id)
     except Exception as e:
         logger.warning(f"Cloudinary upload non-blocking note: {e}")
 
     # 5. Chunk document using Hierarchical Chunker
     chunker = HierarchicalChunker()
-    chunks_data = chunker.chunk_document(contract_id=contract.id, pages=parsed_doc["pages"])
+    with profile_stage("upload_chunking", request_id, item_count=len(parsed_doc["pages"])):
+        chunks_data = await asyncio.to_thread(
+            chunker.chunk_document, contract_id=contract.id, pages=parsed_doc["pages"]
+        )
 
-    # 6. Embed child chunks & upsert to Qdrant (non-fatal - contract saves READY regardless)
+    # 6. Embed child chunks and confirm vector indexing before marking READY.
     try:
         child_chunks = [c for c in chunks_data if not c.get("is_parent", False)]
         if child_chunks:
             search_texts = [c.get("search_content", c["content"]) for c in child_chunks]
-            embeddings = await embedding_service.get_batch_embeddings(search_texts)
+            with profile_stage("upload_embedding_generation", request_id, item_count=len(search_texts)):
+                embeddings = await embedding_service.get_batch_embeddings(search_texts)
+            if len(embeddings) != len(child_chunks):
+                raise RuntimeError("Embedding provider returned an incomplete batch")
 
             qdrant_points = []
             for c, emb in zip(child_chunks, embeddings):
@@ -141,10 +169,23 @@ async def upload_contract(
                 c_copy["vector"] = emb
                 qdrant_points.append(c_copy)
 
-            qdrant_service.upsert_chunks(qdrant_points)
+            with profile_stage("upload_qdrant_upsert", request_id, item_count=len(qdrant_points)):
+                await asyncio.to_thread(qdrant_service.upsert_chunks, qdrant_points)
             logger.info(f"Indexed {len(qdrant_points)} vectors into Qdrant for contract {contract.id}")
     except Exception as e:
-        logger.error(f"Non-fatal: embedding/Qdrant failed for {contract.id}: {e}. Contract still saved.")
+        logger.exception("Contract indexing failed for %s", contract.id)
+        contract.status = "FAILED"
+        contract.error_message = "Vector indexing failed. Please retry indexing before auditing this contract."
+        try:
+            await asyncio.to_thread(qdrant_service.delete_contract_points, contract.id)
+        except Exception:
+            logger.exception("Failed to clean partial Qdrant data for contract %s", contract.id)
+        await db.commit()
+        raise HTTPException(
+            status_code=503,
+            detail="The document was stored, but indexing did not complete. Please retry indexing before running an audit.",
+            headers={"X-Contract-ID": contract.id},
+        ) from e
 
     # 7. Save chunk records to relational DB
     db_chunks = [
@@ -161,24 +202,24 @@ async def upload_contract(
         )
         for c in chunks_data
     ]
-    db.add_all(db_chunks)
-
-    contract.status = "READY"
-    await db.commit()
-    await db.refresh(contract)
+    with profile_stage("upload_chunk_persistence", request_id, item_count=len(db_chunks)):
+        db.add_all(db_chunks)
+        contract.status = "READY"
+        await db.commit()
+        await db.refresh(contract)
 
     # Cache metadata for instant PDF streaming
-    _contract_cache[contract.id] = {
-        "file_path": file_path,
-        "user_id": contract.user_id,
-        "is_guest": contract.is_guest,
-        "guest_session_id": contract.guest_session_id,
-        "expires_at": contract.expires_at,
-        "cloudinary_url": contract.cloudinary_url,
-        "filename": contract.filename
-    }
-
-    return contract
+    with profile_stage("upload_response_preparation", request_id):
+        _contract_cache[contract.id] = {
+            "file_path": file_path,
+            "user_id": contract.user_id,
+            "is_guest": contract.is_guest,
+            "guest_session_id": contract.guest_session_id,
+            "expires_at": contract.expires_at,
+            "cloudinary_url": contract.cloudinary_url,
+            "filename": contract.filename
+        }
+        return contract
 
 
 @router.get("", response_model=List[ContractResponse])
@@ -234,8 +275,9 @@ async def get_contract(
         "filename": contract.filename
     }
 
-    chunks_res = await db.execute(select(ContractChunk).where(ContractChunk.contract_id == contract_id))
-    chunks_count = len(chunks_res.scalars().all())
+    chunks_count = await db.scalar(
+        select(func.count()).select_from(ContractChunk).where(ContractChunk.contract_id == contract_id)
+    ) or 0
 
     data = ContractDetailResponse.model_validate(contract)
     data.chunks_count = chunks_count
@@ -421,7 +463,7 @@ async def delete_contract(
     validate_contract_access(contract, current_user, guest_session_id)
 
     # 1. Qdrant vectors deletion
-    qdrant_deleted = qdrant_service.delete_contract_points(contract_id)
+    qdrant_deleted = await asyncio.to_thread(qdrant_service.delete_contract_points, contract_id)
 
     # 2. Cloudinary deletion
     cloud_deleted = True
@@ -495,9 +537,13 @@ async def reindex_contract(
                 raise HTTPException(status_code=404, detail="The requested document file could not be found.")
 
     # 1. Parse
-    parsed_doc = DocumentParser.parse_pdf(file_path)
+    parsed_doc = await asyncio.to_thread(
+        DocumentParser.parse_pdf, file_path, getattr(request.state, "request_id", "unknown")
+    )
     chunker = HierarchicalChunker()
-    chunks_data = chunker.chunk_document(contract_id=contract.id, pages=parsed_doc["pages"])
+    chunks_data = await asyncio.to_thread(
+        chunker.chunk_document, contract_id=contract.id, pages=parsed_doc["pages"]
+    )
 
     # 2. Delete existing DB chunks
     await db.execute(delete(ContractChunk).where(ContractChunk.contract_id == contract.id))
@@ -508,12 +554,14 @@ async def reindex_contract(
     if child_chunks:
         search_texts = [c.get("search_content", c["content"]) for c in child_chunks]
         embeddings = await embedding_service.get_batch_embeddings(search_texts)
+        if len(embeddings) != len(child_chunks):
+            raise HTTPException(status_code=503, detail="Embedding generation returned an incomplete batch.")
         qdrant_points = []
         for c, emb in zip(child_chunks, embeddings):
             c_copy = c.copy()
             c_copy["vector"] = emb
             qdrant_points.append(c_copy)
-        qdrant_service.upsert_chunks(qdrant_points)
+        await asyncio.to_thread(qdrant_service.upsert_chunks, qdrant_points)
 
     # 4. Save to DB
     db_chunks = [

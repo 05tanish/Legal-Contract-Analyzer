@@ -4,6 +4,7 @@ from app.core.config import settings
 from typing import List
 import numpy as np
 import logging
+import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +15,9 @@ _IS_CLOUD = bool(
     os.environ.get("FLY_APP_NAME") or
     os.environ.get("ENVIRONMENT", "").lower() == "production"
 )
+
+_model = None
+_model_load_lock = asyncio.Lock()
 
 
 def _fast_deterministic_embedding(text: str, dim: int) -> List[float]:
@@ -54,6 +58,20 @@ def _fast_deterministic_embedding(text: str, dim: int) -> List[float]:
 
 
 class EmbeddingService:
+    def __init__(self):
+        self.active_provider = None
+        self.active_model = None
+
+    def _record_provider(self, provider: str, model: str):
+        identity = (provider, model)
+        if self.active_provider is not None and identity != (self.active_provider, self.active_model):
+            raise RuntimeError(
+                "Embedding provider/model changed during process lifetime; explicit reindexing is required"
+            )
+        if identity != (self.active_provider, self.active_model):
+            self.active_provider, self.active_model = identity
+            logger.info("embedding_provider_selected", extra={"provider": provider, "model": model})
+
     @staticmethod
     async def get_embedding(text: str) -> List[float]:
         embeddings = await EmbeddingService.get_batch_embeddings([text])
@@ -74,6 +92,8 @@ class EmbeddingService:
           3. Fast deterministic n-gram embeddings
         """
         target_dim = settings.EMBEDDING_DIMENSIONS
+        if not texts:
+            return []
 
         # ------------------------------------------------------------------ #
         # CLOUD PATH: skip PyTorch/SentenceTransformers entirely to avoid OOM #
@@ -89,32 +109,47 @@ class EmbeddingService:
                         input=texts,
                         dimensions=target_dim
                     )
-                    result = [data.embedding for data in response.data]
+                    result = [data.embedding for data in sorted(response.data, key=lambda item: item.index)]
+                    if len(result) != len(texts) or any(len(vector) != target_dim for vector in result):
+                        raise ValueError("Embedding provider returned an unexpected vector dimension")
+                    embedding_service._record_provider("openai", settings.DEFAULT_EMBEDDING_MODEL)
                     logger.info("✓ OpenAI embeddings generated successfully")
                     return result
                 except Exception as e:
-                    logger.warning(f"OpenAI embeddings unavailable ({e}). Using fast local embeddings.")
+                    logger.error("OpenAI embeddings failed (%s); refusing an incompatible silent fallback", type(e).__name__)
+                    raise RuntimeError("Configured OpenAI embedding provider failed") from e
 
             # Fast local fallback — no PyTorch, no network, no OOM
+            embedding_service._record_provider("deterministic-ngram", f"hashing-v1:{target_dim}")
             logger.info(f"[Cloud] Generating {len(texts)} fast deterministic embeddings (dim={target_dim})")
-            return [_fast_deterministic_embedding(t, target_dim) for t in texts]
+            return await asyncio.to_thread(
+                lambda: [_fast_deterministic_embedding(text, target_dim) for text in texts]
+            )
 
         # ------------------------------------------------------------------ #
         # LOCAL DEV PATH: try Sentence Transformers (high quality)           #
         # ------------------------------------------------------------------ #
         try:
             from sentence_transformers import SentenceTransformer
-            _model = SentenceTransformer('all-MiniLM-L6-v2')
+            global _model
+            if _model is None:
+                async with _model_load_lock:
+                    if _model is None:
+                        _model = await asyncio.to_thread(SentenceTransformer, 'all-MiniLM-L6-v2')
             logger.info(f"[Local] Generating embeddings with Sentence Transformers for {len(texts)} texts")
-            embeddings = _model.encode(texts, convert_to_tensor=False, show_progress_bar=False)
+            embeddings = await asyncio.to_thread(
+                _model.encode, texts, convert_to_tensor=False, show_progress_bar=False,
+                batch_size=max(1, min(64, len(texts)))
+            )
             result = []
             for emb in embeddings:
                 emb_list = emb.tolist() if hasattr(emb, 'tolist') else list(emb)
-                if len(emb_list) < target_dim:
-                    emb_list = emb_list + [0.0] * (target_dim - len(emb_list))
-                else:
-                    emb_list = emb_list[:target_dim]
+                if len(emb_list) != target_dim:
+                    raise ValueError(
+                        f"SentenceTransformer vector dimension {len(emb_list)} does not match configured {target_dim}; reindex required"
+                    )
                 result.append(emb_list)
+            embedding_service._record_provider("sentence-transformers", "all-MiniLM-L6-v2")
             logger.info(f"✓ Sentence Transformer embeddings generated ({len(result)} vectors)")
             return result
         except Exception as e:
@@ -130,13 +165,21 @@ class EmbeddingService:
                     input=texts,
                     dimensions=target_dim
                 )
-                return [data.embedding for data in response.data]
+                result = [data.embedding for data in sorted(response.data, key=lambda item: item.index)]
+                if len(result) != len(texts) or any(len(vector) != target_dim for vector in result):
+                    raise ValueError("Embedding provider returned an unexpected vector dimension")
+                embedding_service._record_provider("openai", settings.DEFAULT_EMBEDDING_MODEL)
+                return result
             except Exception as e:
-                logger.error(f"OpenAI Embeddings also failed: {e}.")
+                logger.error("OpenAI embeddings failed (%s); refusing an incompatible silent fallback", type(e).__name__)
+                raise RuntimeError("Configured OpenAI embedding provider failed") from e
 
         # Final local fallback
-        logger.warning("[Local] All embedding providers failed. Using deterministic n-gram embeddings.")
-        return [_fast_deterministic_embedding(t, target_dim) for t in texts]
+        embedding_service._record_provider("deterministic-ngram", f"hashing-v1:{target_dim}")
+        logger.warning("[Local] No configured semantic provider available; using deterministic n-gram embeddings.")
+        return await asyncio.to_thread(
+            lambda: [_fast_deterministic_embedding(text, target_dim) for text in texts]
+        )
 
 
 embedding_service = EmbeddingService()

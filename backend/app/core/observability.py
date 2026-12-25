@@ -3,12 +3,36 @@ import json
 import logging
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+
+
+@contextmanager
+def profile_stage(stage: str, correlation_id: str, **fields):
+    """Log a stage duration on success or failure without recording payloads."""
+    started = time.perf_counter()
+    outcome = "ok"
+    try:
+        yield
+    except BaseException:
+        outcome = "error"
+        raise
+    finally:
+        logging.getLogger("performance").info(
+            "stage_completed",
+            extra={
+                "request_id": correlation_id,
+                "stage": stage,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                "outcome": outcome,
+                **fields,
+            },
+        )
 
 
 REQUESTS = Counter(
@@ -37,7 +61,12 @@ class JsonFormatter(logging.Formatter):
         request_id = getattr(record, "request_id", None)
         if request_id:
             entry["request_id"] = request_id
-        for field in ("method", "route", "status_code", "duration_ms"):
+        for field in (
+            "method", "route", "status_code", "duration_ms", "stage", "outcome",
+            "audit_id", "contract_id", "model", "request_count", "item_count",
+            "provider", "token_count", "cost_usd",
+            "failed_rules",
+        ):
             value = getattr(record, field, None)
             if value is not None:
                 entry[field] = value

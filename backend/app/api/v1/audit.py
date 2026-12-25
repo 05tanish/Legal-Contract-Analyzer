@@ -11,6 +11,7 @@ import asyncio
 import os
 import yaml
 import logging
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,7 @@ from app.db.session import get_db
 from app.db.models import Contract, ContractChunk, AuditReport, RiskFinding, User
 from app.schemas.audit import AuditReportResponse
 from app.services.agents.workflow import audit_graph
+from app.core.observability import profile_stage
 from app.core.security import (
     security,
     get_current_user_optional,
@@ -58,11 +60,14 @@ async def run_contract_audit(
             headers={"X-Auth-Required": "true"}
         )
 
-    start_time = time.time()
+    request_id = getattr(request.state, "request_id", "unknown")
+    audit_id = str(uuid.uuid4())
+    start_time = time.perf_counter()
 
     # Load contract
-    res = await db.execute(select(Contract).where(Contract.id == contract_id))
-    contract = res.scalars().first()
+    with profile_stage("audit_contract_lookup", request_id, audit_id=audit_id):
+        res = await db.execute(select(Contract).where(Contract.id == contract_id))
+        contract = res.scalars().first()
     if not contract:
         raise HTTPException(status_code=404, detail="We could not find the requested contract document.")
 
@@ -74,8 +79,13 @@ async def run_contract_audit(
         )
 
     # Load all chunks for this contract
-    chunks_res = await db.execute(select(ContractChunk).where(ContractChunk.contract_id == contract_id))
-    db_chunks = chunks_res.scalars().all()
+    with profile_stage("audit_chunk_load", request_id, audit_id=audit_id):
+        chunks_res = await db.execute(
+            select(ContractChunk)
+            .where(ContractChunk.contract_id == contract_id)
+            .order_by(ContractChunk.chunk_index.asc())
+        )
+        db_chunks = chunks_res.scalars().all()
 
     # Self-healing auto-indexing if contract was previously uploaded without chunks
     if not db_chunks:
@@ -105,20 +115,24 @@ async def run_contract_audit(
                         if os.path.exists(local_cache):
                             file_path = local_cache
 
-            parsed_doc = DocumentParser.parse_pdf(file_path)
+            parsed_doc = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id)
             chunker = HierarchicalChunker()
-            chunks_data_new = chunker.chunk_document(contract_id=contract.id, pages=parsed_doc["pages"])
+            chunks_data_new = await asyncio.to_thread(
+                chunker.chunk_document, contract_id=contract.id, pages=parsed_doc["pages"]
+            )
 
             child_chunks = [c for c in chunks_data_new if not c.get("is_parent", False)]
             if child_chunks:
                 search_texts = [c.get("search_content", c["content"]) for c in child_chunks]
                 embeddings = await embedding_service.get_batch_embeddings(search_texts)
+                if len(embeddings) != len(child_chunks):
+                    raise RuntimeError("Embedding provider returned an incomplete batch")
                 qdrant_points = []
                 for c, emb in zip(child_chunks, embeddings):
                     c_copy = c.copy()
                     c_copy["vector"] = emb
                     qdrant_points.append(c_copy)
-                qdrant_service.upsert_chunks(qdrant_points)
+                await asyncio.to_thread(qdrant_service.upsert_chunks, qdrant_points)
 
             new_db_chunks = [
                 ContractChunk(
@@ -138,7 +152,11 @@ async def run_contract_audit(
             contract.status = "READY"
             await db.commit()
 
-            chunks_res = await db.execute(select(ContractChunk).where(ContractChunk.contract_id == contract_id))
+            chunks_res = await db.execute(
+                select(ContractChunk)
+                .where(ContractChunk.contract_id == contract_id)
+                .order_by(ContractChunk.chunk_index.asc())
+            )
             db_chunks = chunks_res.scalars().all()
         except Exception as e:
             logger.error(f"Auto-indexing failed for contract {contract_id}: {e}")
@@ -182,27 +200,34 @@ async def run_contract_audit(
         "risk_level": "LOW",
         "executive_summary": "",
         "query_mode": "CONTRACT_ONLY",
+        "request_id": request_id,
+        "audit_id": audit_id,
         "error": None
     }
 
     # Execute LangGraph state machine
-    result_state = await audit_graph.ainvoke(initial_state)
+    with profile_stage("audit_workflow", request_id, audit_id=audit_id):
+        result_state = await audit_graph.ainvoke(initial_state)
 
-    duration_ms = (time.time() - start_time) * 1000.0
+    duration_ms = (time.perf_counter() - start_time) * 1000.0
 
     # Save audit report to relational database
     audit_report = AuditReport(
+        id=audit_id,
         contract_id=contract_id,
         overall_risk_score=result_state["overall_risk_score"],
         risk_level=result_state["risk_level"],
         executive_summary=result_state["executive_summary"],
         status="COMPLETED",
         latency_ms=round(duration_ms, 2),
-        cost_usd=0.015 # Estimated model cost
+        # Structured-output usage is not exposed consistently by all configured
+        # providers, so leave cost unknown instead of persisting a fabricated value.
+        cost_usd=None
     )
-    db.add(audit_report)
-    await db.commit()
-    await db.refresh(audit_report)
+    with profile_stage("audit_report_persistence", request_id, audit_id=audit_id):
+        db.add(audit_report)
+        await db.commit()
+        await db.refresh(audit_report)
 
     # Save individual risk findings
     db_findings = []
@@ -225,8 +250,9 @@ async def run_contract_audit(
             is_verified=bool(f.get("is_verified", False)),
             confidence_score=float(f.get("confidence_score", 1.0) if f.get("confidence_score") is not None else 1.0)
         ))
-    db.add_all(db_findings)
-    await db.commit()
+    with profile_stage("finding_persistence", request_id, audit_id=audit_id, item_count=len(db_findings)):
+        db.add_all(db_findings)
+        await db.commit()
 
     # Re-fetch with findings loaded
     final_res = await db.execute(

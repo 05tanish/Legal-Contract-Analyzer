@@ -118,7 +118,8 @@ class QdrantService:
             batch = qdrant_points[i:i + batch_size]
             self.client.upsert(
                 collection_name=self.contract_collection,
-                points=batch
+                points=batch,
+                wait=True,
             )
         logger.info(f"Indexed {len(points)} contract chunks into {self.contract_collection}.")
 

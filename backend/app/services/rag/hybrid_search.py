@@ -2,6 +2,8 @@ from typing import List, Dict, Any
 from rank_bm25 import BM25Okapi
 from app.services.vector_store.qdrant_client import qdrant_service
 from app.services.embedding.embedder import embedding_service
+from app.core.observability import profile_stage
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
@@ -44,42 +46,56 @@ class HybridSearchEngine:
 
         return fused_items
 
-    @classmethod
-    async def search(cls, query: str, contract_id: str, all_contract_chunks: List[Dict[str, Any]], top_k: int = 15) -> List[Dict[str, Any]]:
-        # 1. Dense Semantic Search
-        query_vector = await embedding_service.get_embedding(query)
-        dense_hits = qdrant_service.search_dense(query_vector=query_vector, contract_id=contract_id, limit=30)
-
-        # 2. Sparse BM25 Search
-        sparse_hits = []
+    @staticmethod
+    def build_sparse_index(all_contract_chunks: List[Dict[str, Any]]):
         child_chunks = [c for c in all_contract_chunks if not c.get("is_parent", False) and c.get("content", "").strip()]
-        if child_chunks:
-            corpus = [c["content"].lower().split() for c in child_chunks if c.get("content", "").strip()]
-            if corpus and any(len(doc) > 0 for doc in corpus):
-                tokenized_query = query.lower().split()
-                try:
-                    bm25 = BM25Okapi(corpus)
-                    doc_scores = bm25.get_scores(tokenized_query)
+        if not child_chunks:
+            return child_chunks, None
+        corpus = [c["content"].lower().split() for c in child_chunks]
+        try:
+            return child_chunks, BM25Okapi(corpus) if corpus and any(corpus) else None
+        except Exception as exc:
+            logger.warning("BM25 index construction failed (%s)", type(exc).__name__)
+            return child_chunks, None
 
-                    # Sort indices by BM25 score
-                    top_sparse_indices = sorted(range(len(doc_scores)), key=lambda i: doc_scores[i], reverse=True)[:30]
+    @classmethod
+    async def search(
+        cls, query: str, contract_id: str, all_contract_chunks: List[Dict[str, Any]],
+        top_k: int = 15, sparse_index=None, request_id: str = "unknown", audit_id: str = "unknown",
+    ) -> List[Dict[str, Any]]:
+        with profile_stage("query_embedding", request_id, audit_id=audit_id, item_count=1):
+            query_vector = await embedding_service.get_embedding(query)
+
+        # The Qdrant client is synchronous. Move the network wait off the event loop.
+        with profile_stage("dense_qdrant_retrieval", request_id, audit_id=audit_id):
+            dense_hits = await asyncio.to_thread(
+                qdrant_service.search_dense, query_vector=query_vector, contract_id=contract_id, limit=30
+            )
+
+        sparse_hits = []
+        child_chunks, bm25 = sparse_index or cls.build_sparse_index(all_contract_chunks)
+        if bm25 is not None:
+            try:
+                with profile_stage("bm25_search", request_id, audit_id=audit_id):
+                    doc_scores = bm25.get_scores(query.lower().split())
+                    top_sparse_indices = sorted(
+                        range(len(doc_scores)), key=lambda i: doc_scores[i], reverse=True
+                    )[:30]
                     for idx in top_sparse_indices:
                         if doc_scores[idx] > 0:
-                            c = child_chunks[idx]
+                            chunk = child_chunks[idx]
                             sparse_hits.append({
-                                "chunk_id": c["id"],
-                                "score": float(doc_scores[idx]),
-                                "content": c["content"],
-                                "page_number": c["page_number"],
-                                "parent_id": c.get("parent_id"),
-                                "section_title": c.get("section_title")
+                                "chunk_id": chunk["id"], "score": float(doc_scores[idx]),
+                                "content": chunk["content"], "page_number": chunk["page_number"],
+                                "parent_id": chunk.get("parent_id"), "section_title": chunk.get("section_title"),
                             })
-                except Exception as e:
-                    logger.warning(f"BM25 sparse search warning: {e}")
+            except Exception as exc:
+                logger.warning("BM25 search failed (%s)", type(exc).__name__)
 
         # 3. Reciprocal Rank Fusion
-        fused_candidates = cls.reciprocal_rank_fusion(dense_hits, sparse_hits, k=60)
-        return fused_candidates[:top_k]
+        with profile_stage("hybrid_score_fusion", request_id, audit_id=audit_id):
+            fused_candidates = cls.reciprocal_rank_fusion(dense_hits, sparse_hits, k=60)
+            return fused_candidates[:top_k]
 
 hybrid_search_engine = HybridSearchEngine()
 

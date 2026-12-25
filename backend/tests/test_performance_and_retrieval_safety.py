@@ -1,0 +1,70 @@
+import pytest
+from unittest.mock import AsyncMock
+
+from app.core.config import settings
+from app.schemas.audit import ExtractedFinding
+from app.services.agents.nodes import extractor as extractor_module
+from app.services.agents.nodes.redline import redline_node
+from app.services.agents.nodes.verifier import verifier_node
+
+
+@pytest.mark.asyncio
+async def test_extractor_keeps_successful_rule_when_another_rule_fails(monkeypatch):
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "EXTRACTION_MAX_RETRIES", 0)
+
+    async def create(**kwargs):
+        prompt = kwargs["messages"][1]["content"]
+        if "Rule Category: Failing" in prompt:
+            raise RuntimeError("simulated provider error")
+        return ExtractedFinding(
+            clause_category="Liability", severity="HIGH",
+            original_text="The supplier has unlimited liability for all claims and losses.",
+            page_number=2, playbook_rule="Limit liability", deviation_explanation="No cap",
+            proposed_redline="Add a cap.", confidence_score=0.9,
+        )
+
+    client = type("Client", (), {"chat": type("Chat", (), {
+        "completions": type("Completions", (), {"create": AsyncMock(side_effect=create)})()
+    })()})()
+    monkeypatch.setattr(extractor_module.llm_router, "get_structured_client", lambda: (client, "test-model"))
+
+    result = await extractor_module.extractor_node({
+        "playbook_rules": [
+            {"category": "Liability", "standard_requirement": "Limit liability", "unacceptable_triggers": []},
+            {"category": "Failing", "standard_requirement": "Review", "unacceptable_triggers": []},
+        ],
+        "retrieved_contexts": {
+            "Liability": [{"content": "The supplier has unlimited liability for all claims and losses.", "page_number": 2}],
+            "Failing": [{"content": "Some text", "page_number": 3}],
+        },
+    })
+
+    assert len(result["extracted_findings"]) == 1
+    assert result["extracted_findings"][0].clause_category == "Liability"
+    assert result["failed_extraction_rules"] == ["Failing"]
+
+
+@pytest.mark.asyncio
+async def test_unverified_high_risk_finding_is_retained_and_scored():
+    finding = ExtractedFinding(
+        clause_category="Liability", severity="HIGH",
+        original_text="This quotation is not present in source text and should remain unverified.",
+        page_number=4, playbook_rule="Limit liability", deviation_explanation="Potentially broad liability",
+        proposed_redline="Add a cap.", confidence_score=0.6,
+    )
+    state = {
+        "contract_text": "A different clause appears here.",
+        "all_chunks": [{"page_number": 1, "content": "A different clause appears here."}],
+        "extracted_findings": [finding],
+        "playbook_name": "Test Playbook",
+    }
+    verified = await verifier_node(state)
+    assert len(verified["verified_findings"]) == 1
+    assert verified["verified_findings"][0]["is_verified"] is False
+
+    risk = await redline_node({**state, **verified})
+    assert risk["overall_risk_score"] == 20.0
+    assert risk["risk_level"] == "HIGH"

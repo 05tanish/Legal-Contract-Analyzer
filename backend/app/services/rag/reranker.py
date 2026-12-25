@@ -5,8 +5,8 @@ logger = logging.getLogger(__name__)
 
 class LegalReranker:
     """
-    Cross-Encoder Re-Ranking Pipeline:
-    Scores candidate (query, text) pairs directly to filter out retrieval noise.
+    Lightweight lexical reranker. This is a heuristic over RRF rank and exact
+    query-term matches; it is not a neural cross-encoder.
     """
 
     @staticmethod

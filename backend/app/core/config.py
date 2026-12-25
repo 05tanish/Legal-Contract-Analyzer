@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     # Sentence Transformers (all-MiniLM-L6-v2) produces 384-dim vectors.
     EMBEDDING_DIMENSIONS: int = 384
 
+    # Bounded concurrency for rule-level audit extraction. Keep conservative for
+    # shared provider rate limits; deployments can tune after observing latency.
+    EXTRACTION_MAX_CONCURRENCY: int = 3
+    EXTRACTION_TIMEOUT_SECONDS: float = 45.0
+    EXTRACTION_MAX_RETRIES: int = 2
+    RETRIEVAL_MAX_CONCURRENCY: int = 4
+
     # Langfuse Observability
     LANGFUSE_PUBLIC_KEY: str = ""
     LANGFUSE_SECRET_KEY: str = ""
@@ -50,7 +57,7 @@ class Settings(BaseSettings):
     PROMETHEUS_METRICS_TOKEN: str = ""
 
     # Authentication & Security
-    SECRET_KEY: str = "contractiq_enterprise_super_secret_legal_key_2026"
+    SECRET_KEY: str = "local-development-only-contractiq-secret"
     ACCESS_TOKEN_EXPIRE_DAYS: int = 14
     GOOGLE_CLIENT_ID: str = ""
 
@@ -68,6 +75,13 @@ class Settings(BaseSettings):
     MAX_FILE_SIZE_MB: int = 50
 
     def model_post_init(self, __context):
+        production_runtime = self.ENVIRONMENT.lower() == "production" or bool(os.environ.get("RENDER"))
+        if production_runtime and (
+            len(self.SECRET_KEY) < 32
+            or self.SECRET_KEY == "local-development-only-contractiq-secret"
+            or self.SECRET_KEY.startswith("replace-with-")
+        ):
+            raise ValueError("Set a unique SECRET_KEY of at least 32 characters in production")
         if not os.path.isabs(self.UPLOAD_DIR):
             self.UPLOAD_DIR = os.path.abspath(os.path.join(_root_dir, self.UPLOAD_DIR.lstrip("./")))
         os.makedirs(self.UPLOAD_DIR, exist_ok=True)

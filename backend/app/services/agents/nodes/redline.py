@@ -1,5 +1,6 @@
 from app.services.agents.state import ContractAuditState
 import logging
+from app.core.observability import profile_stage
 
 logger = logging.getLogger(__name__)
 
@@ -8,6 +9,11 @@ async def redline_node(state: ContractAuditState):
     Synthesizes overall contract risk, generates executive review summary,
     and formats negotiation redline recommendations.
     """
+    with profile_stage("risk_calculation", state.get("request_id", "unknown"), audit_id=state.get("audit_id", "unknown"), item_count=len(state.get("verified_findings", []))):
+        return _calculate_risk(state)
+
+
+def _calculate_risk(state):
     findings = state.get("verified_findings", [])
     
     # Severity weight scoring
@@ -49,6 +55,13 @@ async def redline_node(state: ContractAuditState):
         f"Overall Risk Assessment: {risk_level} (Score: {overall_score}/100).",
         f"Detected {critical_count} Critical, {high_count} High-risk deviations requiring legal redlines."
     ]
+
+    failed_rules = state.get("failed_extraction_rules", [])
+    if failed_rules:
+        summary_parts.append(
+            f"Review incomplete: extraction failed for {len(failed_rules)} playbook rule(s). "
+            "The displayed risk score may understate clauses that could not be reviewed."
+        )
 
     actionable_findings = [f for f in findings if f.get("severity") in ("CRITICAL", "HIGH")]
     if actionable_findings:

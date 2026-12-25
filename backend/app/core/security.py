@@ -16,9 +16,9 @@ from app.db.session import get_db
 from app.db.models import User, Contract
 
 # Secret key for JWT signing
-JWT_SECRET = getattr(settings, "SECRET_KEY", "contractiq_enterprise_super_secret_legal_key_2026")
+JWT_SECRET = settings.SECRET_KEY
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_DAYS = 14
+ACCESS_TOKEN_EXPIRE_DAYS = settings.ACCESS_TOKEN_EXPIRE_DAYS
 
 security = HTTPBearer(auto_error=False)
 
