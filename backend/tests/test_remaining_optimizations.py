@@ -589,3 +589,46 @@ def test_qdrant_service_coerces_float_timeout_to_int(monkeypatch):
     for label, timeout_val in observed_timeouts:
         assert type(timeout_val) is int, f"{label} timeout must be int, got {type(timeout_val)}"
         assert int(str(timeout_val)) == 10
+
+
+def test_qdrant_fingerprint_check_handles_concurrent_marker_write(monkeypatch):
+    from app.services.vector_store import qdrant_client as qc_mod
+
+    retrieve_calls = 0
+
+    class RacingClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get_collections(self):
+            return SimpleNamespace(collections=[
+                SimpleNamespace(name=settings.QDRANT_COLLECTION_NAME),
+                SimpleNamespace(name=settings.QDRANT_LEGAL_COLLECTION_NAME),
+            ])
+
+        def get_collection(self, collection_name):
+            return SimpleNamespace(config=SimpleNamespace(params=SimpleNamespace(
+                vectors=SimpleNamespace(size=settings.EMBEDDING_DIMENSIONS, distance="Cosine")
+            )))
+
+        def retrieve(self, **_kwargs):
+            nonlocal retrieve_calls
+            retrieve_calls += 1
+            # First retrieve for legal_contracts misses while sibling process writes marker;
+            # re-check immediately after count() finds the newly written marker.
+            if retrieve_calls == 1:
+                return []
+            return [SimpleNamespace(payload={"embedding_fingerprint": qc_mod.embedding_space_fingerprint()})]
+
+        def count(self, **_kwargs):
+            return SimpleNamespace(count=1)
+
+    monkeypatch.setattr(settings, "QDRANT_URL", "https://example-qdrant.cloud")
+    monkeypatch.setattr(settings, "QDRANT_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "QDRANT_EXPECTED_EMBEDDING_FINGERPRINT", "")
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "sk-test-valid-key")
+    monkeypatch.setattr(qc_mod, "QdrantClient", RacingClient)
+
+    qc_mod.QdrantService()
+    assert retrieve_calls == 3

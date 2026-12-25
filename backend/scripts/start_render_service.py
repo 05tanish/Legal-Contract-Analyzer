@@ -66,6 +66,9 @@ class SupervisorConfig:
 def _child_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
     env = dict(base_env or os.environ)
     env["PYTHONUNBUFFERED"] = "1"
+    # API and indexing worker run inside the same container filesystem in single-service
+    # Render mode, so local uploads are shared unless explicitly overridden.
+    env.setdefault("INDEXING_SHARED_UPLOADS", "true")
     existing_path = env.get("PYTHONPATH", "")
     parts = [p for p in existing_path.split(os.pathsep) if p] if existing_path else []
     if _BACKEND_DIR not in parts:

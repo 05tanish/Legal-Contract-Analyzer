@@ -116,8 +116,11 @@ class CloudinaryService:
                 "secure_url": result.get("secure_url"),
                 "public_id": result.get("public_id")
             }
-        except Exception:
-            logger.error("Cloudinary document upload failed.")
+        except Exception as exc:
+            logger.error(
+                "Cloudinary document upload failed.",
+                extra={"stage": "upload_cloudinary", "exception_class": type(exc).__name__},
+            )
             return None
 
     async def delete_file(self, public_id: str, resource_type: str = "raw") -> bool:
