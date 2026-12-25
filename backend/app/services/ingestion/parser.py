@@ -53,7 +53,7 @@ class DocumentParser:
         return sha256.hexdigest()
 
     @staticmethod
-    def parse_pdf(file_path: str, correlation_id: str = "unknown") -> Dict[str, Any]:
+    def parse_pdf(file_path: str, correlation_id: str = "unknown", *, compute_hash: bool = True) -> Dict[str, Any]:
         """
         Extracts page-bounded text and section headings from a PDF document.
         Uses fast low-memory PyMuPDF extraction by default; set PDF_PARSER_MODE=layout
@@ -101,8 +101,10 @@ class DocumentParser:
             doc.close()
 
         file_size = os.path.getsize(file_path)
-        with profile_stage("pdf_file_hash", correlation_id):
-            file_hash = DocumentParser.calculate_file_hash(file_path)
+        file_hash = ""
+        if compute_hash:
+            with profile_stage("pdf_file_hash", correlation_id):
+                file_hash = DocumentParser.calculate_file_hash(file_path)
 
         return {
             "file_hash": file_hash,

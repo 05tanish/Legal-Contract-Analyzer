@@ -351,7 +351,12 @@ async def test_single_render_supervisor_end_to_end_upload_worker_restart_ready_a
             assert audit_res.json()["contract_id"] == c1["id"]
 
             # 5. Terminate worker mid-flight (SIGTERM) and verify supervisor auto-restarts it & processes contract 2
-            os.kill(first_worker_pid, signal.SIGTERM)
+            try:
+                os.kill(first_worker_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                supervisor.terminate()
+                out, _ = supervisor.communicate(timeout=5)
+                pytest.fail(f"Worker PID {first_worker_pid} exited unexpectedly before SIGTERM:\n{out}")
             restarted_worker_pid = None
             for _ in range(40):
                 workers_now = _worker_pids(supervisor.pid)

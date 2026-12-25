@@ -292,7 +292,7 @@ async def test_index_contract_marks_ready_only_after_verified_qdrant_and_db(monk
     monkeypatch.setattr(contracts_api.qdrant_service, "upsert_chunks", lambda points, _request: len(points))
     monkeypatch.setattr(
         contracts_api.qdrant_service, "reconcile_contract_points",
-        lambda _contract, keep_ids, _request: len(keep_ids),
+        lambda _contract, keep_ids, _request, **_kwargs: len(keep_ids),
     )
 
     result = await contracts_api._index_contract(
@@ -323,7 +323,7 @@ async def test_db_failure_after_qdrant_keeps_index_recoverable_and_marks_failed(
     monkeypatch.setattr(contracts_api.qdrant_service, "upsert_chunks", upsert)
     monkeypatch.setattr(
         contracts_api.qdrant_service, "reconcile_contract_points",
-        lambda _contract, keep_ids, _request: len(keep_ids),
+        lambda _contract, keep_ids, _request, **_kwargs: len(keep_ids),
     )
 
     with pytest.raises(contracts_api.ContractIndexingError, match="postgres_persistence"):

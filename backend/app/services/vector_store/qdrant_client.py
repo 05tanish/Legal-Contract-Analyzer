@@ -286,15 +286,25 @@ class QdrantService:
             for attempt in range(max(0, settings.QDRANT_MAX_RETRIES) + 1):
                 stage_start = time.perf_counter()
                 try:
+                    upsert_start = time.perf_counter()
                     result = self.client.upsert(
                         collection_name=self.contract_collection,
                         points=batch,
                         wait=True,
                         timeout=self._timeout_seconds(),
                     )
+                    upsert_ms = round((time.perf_counter() - upsert_start) * 1000, 2)
                     status = getattr(result, "status", None)
                     if status is not None and str(status).lower().split(".")[-1] != "completed":
                         raise QdrantIndexingError("Qdrant did not confirm batch completion")
+                    logger.info(
+                        "qdrant_batch_upserted",
+                        extra={"request_id": request_id, "contract_id": contract_id,
+                               "provider": "qdrant", "stage": "qdrant_upsert_batch",
+                               "item_count": len(batch), "batch_size": batch_size,
+                               "retry_attempt": attempt, "duration_ms": upsert_ms, "outcome": "ok"},
+                    )
+                    verify_start = time.perf_counter()
                     retrieved = self.client.retrieve(
                         collection_name=self.contract_collection,
                         ids=batch_ids,
@@ -302,6 +312,7 @@ class QdrantService:
                         with_vectors=False,
                         timeout=self._timeout_seconds(),
                     )
+                    verify_ms = round((time.perf_counter() - verify_start) * 1000, 2)
                     retrieved_ids = {str(point.id) for point in retrieved}
                     if retrieved_ids != set(batch_ids):
                         raise QdrantIndexingError(
@@ -311,8 +322,9 @@ class QdrantService:
                     logger.info(
                         "qdrant_batch_verified",
                         extra={"request_id": request_id, "contract_id": contract_id,
-                               "stage": "qdrant_index_verification", "item_count": len(batch),
-                               "retry_attempt": attempt, "duration_ms": round((time.perf_counter() - stage_start) * 1000, 2)},
+                               "provider": "qdrant", "stage": "qdrant_index_verification",
+                               "item_count": len(batch), "batch_size": batch_size,
+                               "retry_attempt": attempt, "duration_ms": verify_ms, "outcome": "ok"},
                     )
                     break
                 except Exception as exc:
@@ -320,9 +332,11 @@ class QdrantService:
                     logger.warning(
                         "qdrant_batch_failed",
                         extra={"request_id": request_id, "contract_id": contract_id,
-                               "stage": "qdrant_upsert", "item_count": len(batch),
+                               "provider": "qdrant", "stage": "qdrant_upsert",
+                               "item_count": len(batch), "batch_size": batch_size,
                                "retry_attempt": attempt, "duration_ms": round((time.perf_counter() - stage_start) * 1000, 2),
-                               "exception_class": type(exc).__name__,
+                               "outcome": "error", "exception_class": type(exc).__name__,
+                               "error_class": type(exc).__name__,
                                "safe_error_message": f"Qdrant batch failed (retryable={retryable})"},
                     )
                     if not retryable or attempt >= settings.QDRANT_MAX_RETRIES:
@@ -360,11 +374,42 @@ class QdrantService:
             logger.error(f"Failed to delete points for contract_id={contract_id} in Qdrant: {e}")
             return False
 
-    def reconcile_contract_points(self, contract_id: str, keep_ids: set[str], request_id: str = "unknown") -> int:
+    def reconcile_contract_points(
+        self,
+        contract_id: str,
+        keep_ids: set[str],
+        request_id: str = "unknown",
+        *,
+        verified_keep_ids: bool = False,
+    ) -> int:
         """Remove stale points for one contract after all desired points are verified."""
+        started = time.perf_counter()
         query_filter = qmodels.Filter(
             must=[qmodels.FieldCondition(key="contract_id", match=qmodels.MatchValue(value=contract_id))]
         )
+        # Fast path: when upsert_chunks just confirmed every ID in keep_ids exists,
+        # an exact contract count equal to len(keep_ids) proves zero stale points exist.
+        if verified_keep_ids and callable(getattr(self.client, "count", None)):
+            count_result = self.client.count(
+                collection_name=self.contract_collection,
+                count_filter=query_filter,
+                exact=True,
+                timeout=self._timeout_seconds(),
+            )
+            existing_count = getattr(count_result, "count", None)
+            if isinstance(existing_count, int) and existing_count == len(keep_ids):
+                logger.info(
+                    "qdrant_contract_points_reconciled",
+                    extra={
+                        "request_id": request_id, "contract_id": contract_id,
+                        "provider": "qdrant", "stage": "qdrant_reconciliation",
+                        "item_count": len(keep_ids), "stale_point_count": 0,
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                        "outcome": "ok",
+                    },
+                )
+                return len(keep_ids)
+
         stale_ids = []
         offset = None
         while True:
@@ -402,7 +447,10 @@ class QdrantService:
         logger.info(
             "qdrant_contract_points_reconciled",
             extra={"request_id": request_id, "contract_id": contract_id,
-                   "stage": "qdrant_index_verification", "item_count": len(keep_ids)},
+                   "provider": "qdrant", "stage": "qdrant_reconciliation",
+                   "item_count": len(keep_ids), "stale_point_count": len(stale_ids),
+                   "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                   "outcome": "ok"},
         )
         return len(keep_ids)
 

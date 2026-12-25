@@ -87,8 +87,8 @@ class JsonFormatter(logging.Formatter):
             "provider", "token_count", "input_tokens", "output_tokens", "prompt_chars",
             "queue_wait_ms", "cost_usd",
             "failed_rules",
-            "exception_class", "safe_error_message", "retry_attempt", "stream_completed",
-            "pid", "worker_id", "hostname", "job_id",
+            "exception_class", "error_class", "safe_error_message", "retry_attempt", "stream_completed",
+            "pid", "worker_id", "hostname", "job_id", "batch_size", "stale_point_count",
         ):
             value = getattr(record, field, None)
             if value is not None:

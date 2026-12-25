@@ -84,7 +84,17 @@ def embedding_space_fingerprint() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _embedding_quota_exhausted(exc: Exception) -> bool:
+    code = str(getattr(exc, "code", "") or "").lower()
+    if code == "insufficient_quota":
+        return True
+    msg = str(exc).lower()
+    return "no credits remaining" in msg or "exceeded your current quota" in msg
+
+
 def _embedding_retryable(exc: Exception) -> bool:
+    if _embedding_quota_exhausted(exc):
+        return False
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
         return status == 429 or 500 <= status < 600
@@ -94,6 +104,8 @@ def _embedding_retryable(exc: Exception) -> bool:
 
 
 def _embedding_failure_message(exc: Exception) -> str:
+    if _embedding_quota_exhausted(exc):
+        return "Embedding provider quota exhausted (insufficient_quota)"
     status = getattr(exc, "status_code", None)
     if status in (401, 403):
         return f"Embedding provider rejected credentials (HTTP {status})"
@@ -122,37 +134,74 @@ def _validate_vectors(vectors: list[Any], expected_count: int, expected_dim: int
 
 
 async def _openai_embeddings(texts: list[str], request_id: str = "unknown") -> list[list[float]]:
+    if not texts:
+        return []
     expected_dim = settings.EMBEDDING_DIMENSIONS
-    for attempt in range(max(0, settings.EMBEDDING_MAX_RETRIES) + 1):
-        try:
-            with profile_stage("embedding_provider_request", request_id, model=settings.DEFAULT_EMBEDDING_MODEL,
-                              request_count=1, item_count=len(texts), retry_attempt=attempt):
-                response = await llm_router.openai.embeddings.create(
-                    model=settings.DEFAULT_EMBEDDING_MODEL, input=texts, dimensions=expected_dim,
-                    timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
-                )
-            data = list(response.data or [])
-            indices = [getattr(item, "index", None) for item in data]
-            if sorted(indices) != list(range(len(texts))):
-                raise EmbeddingProviderError("Embedding provider returned an incomplete or invalidly ordered batch")
-            vectors = _validate_vectors([item.embedding for item in sorted(data, key=lambda item: item.index)],
-                                        len(texts), expected_dim)
-            embedding_service._record_provider("openai", settings.DEFAULT_EMBEDDING_MODEL)
-            return vectors
-        except Exception as exc:
-            retryable = _embedding_retryable(exc)
-            logger.warning("embedding_provider_attempt_failed", extra={
-                "request_id": request_id, "stage": "embedding_generation", "model": settings.DEFAULT_EMBEDDING_MODEL,
-                "request_count": 1, "item_count": len(texts), "retry_attempt": attempt,
-                "exception_class": type(exc).__name__, "safe_error_message": _embedding_failure_message(exc),
-            })
-            if retryable and attempt < settings.EMBEDDING_MAX_RETRIES:
-                await asyncio.sleep(min(4.0, 0.5 * (2 ** attempt)) + random.uniform(0, 0.25))
-                continue
-            if isinstance(exc, EmbeddingProviderError):
-                raise
-            raise EmbeddingProviderError(_embedding_failure_message(exc)) from exc
-    raise EmbeddingProviderError("Embedding provider exhausted retries")
+    batch_size = max(1, int(settings.EMBEDDING_BATCH_SIZE))
+
+    # Deduplicate identical input strings while preserving exact index mapping.
+    unique_texts: list[str] = []
+    index_by_text: dict[str, int] = {}
+    inverse_indices: list[int] = []
+    for text in texts:
+        idx = index_by_text.get(text)
+        if idx is None:
+            idx = len(unique_texts)
+            index_by_text[text] = idx
+            unique_texts.append(text)
+        inverse_indices.append(idx)
+
+    batches = [unique_texts[i:i + batch_size] for i in range(0, len(unique_texts), batch_size)]
+    semaphore = asyncio.Semaphore(max(1, int(settings.EMBEDDING_MAX_CONCURRENCY)))
+
+    async def _fetch_batch(batch: list[str]) -> list[list[float]]:
+        async with semaphore:
+            for attempt in range(max(0, settings.EMBEDDING_MAX_RETRIES) + 1):
+                try:
+                    with profile_stage(
+                        "embedding_provider_request", request_id,
+                        provider="openai", model=settings.DEFAULT_EMBEDDING_MODEL,
+                        request_count=1, item_count=len(batch), batch_size=batch_size,
+                        retry_attempt=attempt,
+                    ):
+                        response = await llm_router.openai.embeddings.create(
+                            model=settings.DEFAULT_EMBEDDING_MODEL, input=batch, dimensions=expected_dim,
+                            timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
+                        )
+                    data = list(response.data or [])
+                    indices = [getattr(item, "index", None) for item in data]
+                    if sorted(indices) != list(range(len(batch))):
+                        raise EmbeddingProviderError("Embedding provider returned an incomplete or invalidly ordered batch")
+                    vectors = _validate_vectors(
+                        [item.embedding for item in sorted(data, key=lambda item: item.index)],
+                        len(batch), expected_dim,
+                    )
+                    embedding_service._record_provider("openai", settings.DEFAULT_EMBEDDING_MODEL)
+                    return vectors
+                except Exception as exc:
+                    retryable = _embedding_retryable(exc)
+                    logger.warning("embedding_provider_attempt_failed", extra={
+                        "request_id": request_id, "stage": "embedding_generation",
+                        "provider": "openai", "model": settings.DEFAULT_EMBEDDING_MODEL,
+                        "request_count": 1, "item_count": len(batch), "batch_size": batch_size,
+                        "retry_attempt": attempt, "exception_class": type(exc).__name__,
+                        "error_class": type(exc).__name__,
+                        "safe_error_message": _embedding_failure_message(exc),
+                    })
+                    if retryable and attempt < settings.EMBEDDING_MAX_RETRIES:
+                        await asyncio.sleep(min(4.0, 0.5 * (2 ** attempt)) + random.uniform(0, 0.25))
+                        continue
+                    if isinstance(exc, EmbeddingProviderError):
+                        raise
+                    raise EmbeddingProviderError(_embedding_failure_message(exc)) from exc
+            raise EmbeddingProviderError("Embedding provider exhausted retries")
+
+    if len(batches) == 1:
+        unique_vectors = await _fetch_batch(batches[0])
+    else:
+        batch_results = await asyncio.gather(*(_fetch_batch(batch) for batch in batches))
+        unique_vectors = [vec for group in batch_results for vec in group]
+    return [unique_vectors[idx] for idx in inverse_indices]
 
 
 def _stable_feature_hash_embedding(text: str, dim: int) -> list[float]:

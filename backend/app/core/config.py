@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL_VERSION: str = ""
     SENTENCE_TRANSFORMER_MODEL: str = "all-MiniLM-L6-v2"
     EMBEDDING_BATCH_SIZE: int = 64
+    EMBEDDING_MAX_CONCURRENCY: int = 2
     # Sentence Transformers (all-MiniLM-L6-v2) produces 384-dim vectors.
     EMBEDDING_DIMENSIONS: int = 384
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
     # safely share the same PostgreSQL database without Redis/Celery delivery.
     INDEXING_JOB_LEASE_SECONDS: int = 180
     INDEXING_WORKER_POLL_SECONDS: float = 2.0
+    INDEXING_MAINTENANCE_INTERVAL_SECONDS: float = 60.0
     INDEXING_ORPHAN_RECOVERY_SECONDS: int = 300
     INDEXING_SHARED_UPLOADS: bool = False
     # "fast" uses raw PyMuPDF text extraction (~120x faster and far lower RAM than

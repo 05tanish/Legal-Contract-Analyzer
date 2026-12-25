@@ -129,7 +129,7 @@ async def test_parse_contract_file_removes_temporary_cloudinary_download(tmp_pat
             handle.write(b"%PDF-1.7")
         return True
 
-    def fake_extract(_path: str, _request_id: str = ""):
+    def fake_extract(_path: str, _request_id: str = "", **_kwargs):
         return {"total_pages": 1, "pages": [{"page_number": 1, "content": "Clause 1."}]}
 
     upload_dir = tmp_path / "uploads"

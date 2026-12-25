@@ -223,15 +223,16 @@ class CloudinaryService:
         try:
             os.makedirs(os.path.dirname(destination_path), exist_ok=True)
             async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.get(file_url)
-                if resp.status_code == 200:
-                    with open(destination_path, "wb") as f:
-                        f.write(resp.content)
-                    logger.info("Downloaded document from Cloudinary.")
-                    return True
-                else:
-                    logger.warning("Failed to download from Cloudinary (HTTP %s).", resp.status_code)
-                    return False
+                async with client.stream("GET", file_url) as resp:
+                    if resp.status_code == 200:
+                        with open(destination_path, "wb") as f:
+                            async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
+                                f.write(chunk)
+                        logger.info("Downloaded document from Cloudinary.")
+                        return True
+                    else:
+                        logger.warning("Failed to download from Cloudinary (HTTP %s).", resp.status_code)
+                        return False
         except Exception as exc:
             logger.error(
                 "Error downloading document from Cloudinary.",

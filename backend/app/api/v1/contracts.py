@@ -12,6 +12,7 @@ import hashlib
 import logging
 import aiofiles
 import asyncio
+import contextvars
 from contextlib import suppress
 
 from app.core.config import settings
@@ -27,7 +28,11 @@ from app.core.security import (
 )
 from app.services.ingestion.parser import DocumentParser
 from app.services.ingestion.chunker import HierarchicalChunker
-from app.services.embedding.embedder import embedding_service, EmbeddingProviderError
+from app.services.embedding.embedder import (
+    embedding_service,
+    EmbeddingProviderError,
+    configured_embedding_space,
+)
 from app.services.vector_store.qdrant_client import qdrant_service, QdrantIndexingError
 from app.services.storage.cloudinary_service import cloudinary_service
 from app.services.ingestion.indexing_jobs import complete_indexing_job_in_transaction, enqueue_indexing_job
@@ -39,6 +44,9 @@ logger = logging.getLogger(__name__)
 # High-performance in-memory metadata cache to eliminate Neon DB query delays on static PDF streaming
 _contract_cache: dict = {}
 _indexing_claim_lock = asyncio.Lock()
+_current_indexing_context: contextvars.ContextVar[dict] = contextvars.ContextVar(
+    "current_indexing_context", default={}
+)
 
 router = APIRouter()
 
@@ -77,25 +85,35 @@ def _chunk_data_from_rows(rows: list[ContractChunk], contract_id: str) -> list[d
 async def _parse_contract_file(contract: Contract, request_id: str) -> dict:
     file_path = contract.file_path
     downloaded_temp_path = ""
-    if not os.path.exists(file_path):
-        candidates = [
-            os.path.join(settings.UPLOAD_DIR, os.path.basename(file_path)),
-            os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../uploads", os.path.basename(file_path))),
-            os.path.abspath(os.path.join(os.path.dirname(__file__), "../../uploads", os.path.basename(file_path))),
-        ]
-        file_path = next((candidate for candidate in candidates if os.path.exists(candidate)), "")
-        if not file_path and contract.cloudinary_url:
-            os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-            temp_path = os.path.join(settings.UPLOAD_DIR, f"{contract.id}_{uuid.uuid4().hex}_{os.path.basename(contract.filename)}")
-            downloaded = await cloudinary_service.download_file(contract.cloudinary_url, temp_path)
-            if downloaded and os.path.exists(temp_path):
-                file_path = temp_path
-                downloaded_temp_path = temp_path
-    if not file_path:
-        raise ContractIndexingError("file_read", "Stored PDF could not be retrieved")
+    stage_meta = dict(_current_indexing_context.get())
+    with profile_stage("pdf_retrieval", request_id, contract_id=contract.id, **stage_meta) as retrieval_stage:
+        if os.path.exists(file_path):
+            retrieval_stage["provider"] = "local"
+        else:
+            candidates = [
+                os.path.join(settings.UPLOAD_DIR, os.path.basename(file_path)),
+                os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../uploads", os.path.basename(file_path))),
+                os.path.abspath(os.path.join(os.path.dirname(__file__), "../../uploads", os.path.basename(file_path))),
+            ]
+            file_path = next((candidate for candidate in candidates if os.path.exists(candidate)), "")
+            if file_path:
+                retrieval_stage["provider"] = "local"
+            elif contract.cloudinary_url:
+                retrieval_stage["provider"] = "cloudinary"
+                os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+                temp_path = os.path.join(settings.UPLOAD_DIR, f"{contract.id}_{uuid.uuid4().hex}_{os.path.basename(contract.filename)}")
+                downloaded = await cloudinary_service.download_file(contract.cloudinary_url, temp_path)
+                if downloaded and os.path.exists(temp_path):
+                    file_path = temp_path
+                    downloaded_temp_path = temp_path
+        if not file_path:
+            retrieval_stage["outcome"] = "error"
+            retrieval_stage["error_class"] = "FileNotFoundError"
+            raise ContractIndexingError("file_read", "Stored PDF could not be retrieved")
     try:
-        with profile_stage("pdf_parsing", request_id, contract_id=contract.id):
-            parsed = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id)
+        with profile_stage("pdf_parsing", request_id, contract_id=contract.id, **stage_meta) as parse_stage:
+            parsed = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id, compute_hash=False)
+            parse_stage["item_count"] = parsed.get("total_pages", 0)
         if parsed["total_pages"] == 0 or not any(page.get("content", "").strip() for page in parsed["pages"]):
             raise ContractIndexingError("pdf_parsing", "No selectable text was found in the stored PDF")
         return parsed
@@ -120,26 +138,37 @@ async def _index_contract(
 ) -> Contract:
     """Idempotently index stable chunk IDs, verify Qdrant, then commit DB chunks/READY."""
     stage = "chunking"
+    contract_id = contract.id
+    stage_meta = {
+        k: v
+        for k, v in (("job_id", indexing_job_id), ("worker_id", indexing_lease_owner))
+        if v
+    }
     try:
         existing_res = await db.execute(
             select(ContractChunk)
-            .where(ContractChunk.contract_id == contract.id)
+            .where(ContractChunk.contract_id == contract_id)
             .order_by(ContractChunk.chunk_index.asc())
         )
         existing_rows = existing_res.scalars().all()
         if existing_rows and not force_rechunk:
-            chunks_data = _chunk_data_from_rows(existing_rows, contract.id)
+            chunks_data = _chunk_data_from_rows(existing_rows, contract_id)
         else:
             if parsed_doc is None:
                 stage = "pdf_parsing"
-                parsed_doc = await _parse_contract_file(contract, request_id)
+                ctx_token = _current_indexing_context.set(stage_meta)
+                try:
+                    parsed_doc = await _parse_contract_file(contract, request_id)
+                finally:
+                    _current_indexing_context.reset(ctx_token)
             stage = "chunking"
-            with profile_stage("chunking", request_id, contract_id=contract.id, item_count=len(parsed_doc["pages"])):
+            with profile_stage("chunking", request_id, contract_id=contract.id, **stage_meta) as chunk_stage:
                 chunks_data = await asyncio.to_thread(
                     HierarchicalChunker().chunk_document,
                     contract_id=contract.id,
                     pages=parsed_doc["pages"],
                 )
+                chunk_stage["item_count"] = len(chunks_data)
             contract.total_pages = parsed_doc["total_pages"]
 
         children = [chunk for chunk in chunks_data if not chunk.get("is_parent", False)]
@@ -155,7 +184,12 @@ async def _index_contract(
             qdrant_service.assert_embedding_fingerprint(qdrant_service.contract_collection)
             stage = "embedding_generation"
             search_texts = [chunk.get("search_content", chunk["content"]) for chunk in children]
-            with profile_stage("embedding_generation", request_id, contract_id=contract.id, item_count=len(search_texts)):
+            with profile_stage(
+                "embedding_generation", request_id, contract_id=contract_id,
+                provider=configured_embedding_space()["provider"],
+                item_count=len(search_texts), batch_size=settings.EMBEDDING_BATCH_SIZE,
+                **stage_meta,
+            ):
                 embeddings = await embedding_service.get_batch_embeddings(search_texts, request_id=request_id)
             if len(embeddings) != len(children):
                 raise ContractIndexingError("embedding_generation", "Embedding provider returned an incomplete batch")
@@ -167,17 +201,25 @@ async def _index_contract(
                 points.append(point)
 
             stage = "qdrant_upsert"
-            with profile_stage("qdrant_upsert", request_id, contract_id=contract.id, item_count=len(points)):
+            with profile_stage(
+                "qdrant_upsert", request_id, contract_id=contract.id,
+                provider="qdrant", item_count=len(points),
+                batch_size=settings.QDRANT_UPSERT_BATCH_SIZE, **stage_meta,
+            ):
                 indexed_count = await asyncio.to_thread(qdrant_service.upsert_chunks, points, request_id)
             if indexed_count != len(points):
                 raise ContractIndexingError("qdrant_upsert", f"Qdrant verified {indexed_count} of {len(points)} points")
-            stage = "qdrant_index_verification"
-            with profile_stage("qdrant_index_verification", request_id, contract_id=contract.id, item_count=len(points)):
+            stage = "qdrant_reconciliation"
+            with profile_stage(
+                "qdrant_reconciliation", request_id, contract_id=contract.id,
+                provider="qdrant", item_count=len(points), **stage_meta,
+            ):
                 reconciled_count = await asyncio.to_thread(
                     qdrant_service.reconcile_contract_points,
                     contract.id,
                     {str(point["id"]) for point in points},
                     request_id,
+                    verified_keep_ids=True,
                 )
             if reconciled_count != len(points):
                 raise ContractIndexingError(
@@ -186,11 +228,14 @@ async def _index_contract(
         else:
             logger.info("contract_indexing_bm25_only", extra={
                 "request_id": request_id, "contract_id": contract.id, "stage": "sparse_indexing",
-                "item_count": len(children), "embedding_provider": "bm25",
+                "item_count": len(children), "provider": "bm25", **stage_meta,
             })
 
         stage = "postgres_persistence"
-        with profile_stage("postgres_chunk_persistence", request_id, contract_id=contract.id, item_count=len(chunks_data)):
+        with profile_stage(
+            "postgres_chunk_persistence", request_id, contract_id=contract.id,
+            item_count=len(chunks_data), **stage_meta,
+        ):
             if force_rechunk and existing_rows:
                 await db.execute(delete(ContractChunk).where(ContractChunk.contract_id == contract.id))
             if not existing_rows or force_rechunk:
@@ -216,7 +261,6 @@ async def _index_contract(
             contract.status = "READY"
             contract.error_message = None
             await db.commit()
-            await db.refresh(contract)
         return contract
     except Exception as exc:
         if isinstance(exc, ContractIndexingError):
@@ -230,8 +274,9 @@ async def _index_contract(
         )
         logger.exception(
             "contract_indexing_failed",
-            extra={"request_id": request_id, "contract_id": contract.id, "stage": stage,
-                   "exception_class": type(exc).__name__, "safe_error_message": safe_message},
+            extra={"request_id": request_id, "contract_id": contract_id, "stage": stage,
+                   "exception_class": type(exc).__name__, "error_class": type(exc).__name__,
+                   "safe_error_message": safe_message, **stage_meta},
         )
         # Qdrant may already contain verified points. Keep them: stable point IDs
         # make the next retry an overwrite, not a duplicate. PostgreSQL and Qdrant
@@ -240,7 +285,7 @@ async def _index_contract(
         # the PROCESSING vs terminal FAILED transition so transient retries never flash FAILED.
         if not isinstance(exc, StaleIndexingLease) and not indexing_job_id:
             with suppress(Exception):
-                failed = await db.get(Contract, contract.id)
+                failed = await db.get(Contract, contract_id)
                 if failed:
                     failed.status = "FAILED"
                     failed.error_message = f"{stage}: {safe_message}"[:500]
@@ -516,7 +561,7 @@ async def get_contract(
 ):
     """Retrieves contract metadata with ownership validation."""
     current_user = await get_user_from_request_or_query(request, db)
-    if not current_user:
+    if not current_user and not (request.headers.get("Authorization") or "").startswith("Bearer "):
         current_user = await get_current_user_optional(auth, db)
     guest_session_id = get_client_guest_session_id(request)
 
@@ -539,9 +584,12 @@ async def get_contract(
         "filename": contract.filename
     }
 
-    chunks_count = await db.scalar(
-        select(func.count()).select_from(ContractChunk).where(ContractChunk.contract_id == contract_id)
-    ) or 0
+    if contract.status in ("UPLOADING", "PROCESSING", "INDEXING"):
+        chunks_count = 0
+    else:
+        chunks_count = await db.scalar(
+            select(func.count()).select_from(ContractChunk).where(ContractChunk.contract_id == contract_id)
+        ) or 0
 
     data = ContractDetailResponse.model_validate(contract)
     data.chunks_count = chunks_count

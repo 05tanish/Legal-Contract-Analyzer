@@ -36,15 +36,15 @@ class HierarchicalChunker:
             for para in raw_paragraphs:
                 words = para.split()
                 if len(current_parent_words) + len(words) > self.parent_max_words and current_parent_words:
-                    parent_chunks_temp.append(" ".join(current_parent_words))
+                    parent_chunks_temp.append((" ".join(current_parent_words), current_parent_words))
                     current_parent_words = words
                 else:
                     current_parent_words.extend(words)
 
             if current_parent_words:
-                parent_chunks_temp.append(" ".join(current_parent_words))
+                parent_chunks_temp.append((" ".join(current_parent_words), current_parent_words))
 
-            for parent_text in parent_chunks_temp:
+            for parent_text, words in parent_chunks_temp:
                 parent_digest = hashlib.sha256(parent_text.encode("utf-8")).hexdigest()
                 parent_id = str(uuid.uuid5(
                     uuid.NAMESPACE_URL,
@@ -75,8 +75,7 @@ class HierarchicalChunker:
                 })
                 chunk_index += 1
 
-                # Subdivide Parent Chunk into Child Chunks for fine-grained retrieval
-                words = parent_text.split()
+                # Subdivide Parent Chunk into Child Chunks reusing already-split words
                 step = self.child_max_words - self.overlap_words
                 if step <= 0:
                     step = self.child_max_words

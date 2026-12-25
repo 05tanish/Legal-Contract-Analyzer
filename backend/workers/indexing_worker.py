@@ -10,13 +10,14 @@ import logging
 import os
 import signal
 import socket
+import time
 import uuid
 
 from sqlalchemy import select
 
 from app.api.v1.contracts import ContractIndexingError, StaleIndexingLease, _index_contract
 from app.core.config import settings
-from app.core.observability import configure_logging
+from app.core.observability import configure_logging, profile_stage
 from app.db.models import Contract
 from app.db import session as db_session
 from app.db.session import AsyncSessionLocal, init_db
@@ -58,11 +59,21 @@ async def _renew_lease(job: dict, stop: asyncio.Event) -> None:
 
 
 async def process_next_indexing_job(worker_id: str) -> bool:
+    claim_started = time.perf_counter()
     async with AsyncSessionLocal() as db:
         job = await claim_next_indexing_job(db, worker_id)
+    claim_ms = round((time.perf_counter() - claim_started) * 1000, 2)
     if not job:
         return False
 
+    job_started = time.perf_counter()
+    queue_wait_ms = float(job.get("queue_wait_ms", 0.0))
+    logger.info("indexing_job_claimed", extra={
+        "request_id": job["request_id"], "contract_id": job["contract_id"],
+        "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),
+        "stage": "job_claim", "duration_ms": claim_ms, "queue_wait_ms": queue_wait_ms,
+        "retry_attempt": job["attempt_count"], "outcome": "ok",
+    })
     stop_heartbeat = asyncio.Event()
     heartbeat = asyncio.create_task(_renew_lease(job, stop_heartbeat))
     try:
@@ -75,14 +86,21 @@ async def process_next_indexing_job(worker_id: str) -> bool:
                     job["attempt_count"], job["max_attempts"], "contract_missing",
                 )
                 return True
-            await _index_contract(
-                contract, db, job["request_id"], indexing_job_id=job["id"],
-                indexing_lease_owner=worker_id,
-            )
+            with profile_stage(
+                "job_finalization", job["request_id"], contract_id=job["contract_id"],
+                job_id=job["id"], worker_id=worker_id, pid=os.getpid(),
+                retry_attempt=job["attempt_count"],
+            ):
+                await _index_contract(
+                    contract, db, job["request_id"], indexing_job_id=job["id"],
+                    indexing_lease_owner=worker_id,
+                )
+            total_ms = round((time.perf_counter() - job_started) * 1000, 2)
             logger.info("indexing_job_completed", extra={
                 "request_id": job["request_id"], "contract_id": job["contract_id"],
                 "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),
-                "stage": "indexing_complete", "item_count": job["attempt_count"],
+                "stage": "indexing_complete", "retry_attempt": job["attempt_count"],
+                "duration_ms": total_ms, "queue_wait_ms": queue_wait_ms, "outcome": "ok",
             })
     except asyncio.CancelledError:
         # Leave RUNNING lease intact. Another worker recovers after expiry.
@@ -148,24 +166,31 @@ async def run_worker() -> None:
         except (NotImplementedError, RuntimeError):
             pass
 
+    last_maintenance = 0.0
+    maintenance_interval = max(10.0, float(settings.INDEXING_MAINTENANCE_INTERVAL_SECONDS))
     try:
         while not stop_requested.is_set():
             try:
-                async with AsyncSessionLocal() as db:
-                    recovered = await recover_orphaned_uploads(
-                        db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
-                    )
-                    if recovered:
-                        logger.warning("orphaned_contracts_requeued", extra={
-                            "stage": "orphan_recovery", "item_count": recovered,
-                        })
-                    removed_files = await cleanup_abandoned_temp_files(
-                        db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
-                    )
-                    if removed_files:
-                        logger.info("abandoned_temp_files_cleaned", extra={
-                            "stage": "temp_file_cleanup", "item_count": removed_files,
-                        })
+                now_mono = time.monotonic()
+                if now_mono - last_maintenance >= maintenance_interval:
+                    async with AsyncSessionLocal() as db:
+                        recovered = await recover_orphaned_uploads(
+                            db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
+                        )
+                        if recovered:
+                            logger.warning("orphaned_contracts_requeued", extra={
+                                "stage": "orphan_recovery", "item_count": recovered,
+                                "worker_id": worker_id, "pid": pid,
+                            })
+                        removed_files = await cleanup_abandoned_temp_files(
+                            db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
+                        )
+                        if removed_files:
+                            logger.info("abandoned_temp_files_cleaned", extra={
+                                "stage": "temp_file_cleanup", "item_count": removed_files,
+                                "worker_id": worker_id, "pid": pid,
+                            })
+                    last_maintenance = now_mono
                 processed = await process_next_indexing_job(worker_id)
                 if not processed:
                     await asyncio.sleep(max(0.25, settings.INDEXING_WORKER_POLL_SECONDS))

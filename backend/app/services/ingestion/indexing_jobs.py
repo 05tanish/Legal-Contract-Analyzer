@@ -135,10 +135,14 @@ async def claim_next_indexing_job(
     job = result.scalars().first()
     if not job:
         return None
+    queue_wait_ms = (
+        round(max(0.0, (now - job.created_at).total_seconds() * 1000), 2)
+        if job.created_at else 0.0
+    )
     return {
         "id": job.id, "contract_id": job.contract_id, "attempt_count": job.attempt_count,
         "max_attempts": job.max_attempts, "request_id": job.request_id or job.id,
-        "lease_owner": worker_id,
+        "lease_owner": worker_id, "queue_wait_ms": queue_wait_ms,
     }
 
 
