@@ -113,6 +113,19 @@ async def init_db():
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cleanup_retries INTEGER DEFAULT 0;"))
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS audit_lease_owner VARCHAR(36);"))
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS audit_lease_expires_at TIMESTAMP;"))
+                    # Migration 001: audit evidence & coverage columns
+                    await conn.execute(text("ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS coverage_json JSONB;"))
+                    await conn.execute(text("ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS potential_risk_score DOUBLE PRECISION NOT NULL DEFAULT 0;"))
+                    await conn.execute(text("ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS potential_risk_count INTEGER NOT NULL DEFAULT 0;"))
+                    await conn.execute(text("ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS review_complete BOOLEAN NOT NULL DEFAULT FALSE;"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS verification_status VARCHAR(32) NOT NULL DEFAULT 'UNVERIFIED';"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS verification_method VARCHAR(64);"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS matched_source_evidence TEXT;"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS verification_confidence DOUBLE PRECISION NOT NULL DEFAULT 0;"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS analysis_method VARCHAR(32) NOT NULL DEFAULT 'llm';"))
+                    # Migration 002: document-wide match evidence columns
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS document_match_found BOOLEAN NOT NULL DEFAULT FALSE;"))
+                    await conn.execute(text("ALTER TABLE risk_findings ADD COLUMN IF NOT EXISTS document_match_pages JSONB NOT NULL DEFAULT '[]'::jsonb;"))
                 except Exception as e:
                     logger.debug(f"Schema check note: {e}")
         logger.info("Database tables initialized successfully with primary engine.")
