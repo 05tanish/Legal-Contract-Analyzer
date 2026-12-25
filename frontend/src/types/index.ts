@@ -33,6 +33,11 @@ export interface RiskFinding {
   proposed_redline?: string;
   is_verified: boolean;
   confidence_score: number;
+  verification_status?: 'VERIFIED_EXACT' | 'VERIFIED_NORMALIZED' | 'VERIFIED_FUZZY' | 'UNVERIFIED' | 'INVALID_PAGE' | 'INSUFFICIENT_EVIDENCE';
+  verification_method?: string;
+  matched_source_evidence?: string | null;
+  verification_confidence?: number;
+  analysis_method?: 'llm' | 'deterministic_trigger';
   legal_citations?: LegalCitation[];
 }
 
@@ -48,6 +53,19 @@ export interface AuditReport {
   cost_usd?: number;
   created_at: string;
   findings: RiskFinding[];
+  coverage?: {
+    total_rules: number;
+    successfully_retrieved_rules: number;
+    rules_with_evidence: number;
+    successfully_extracted_rules: number;
+    failed_rules: number;
+    unreviewed_rules: number;
+    complete: boolean;
+    rule_outcomes?: Array<{ rule_id: string; category: string; retrieval_status: string; status: string; error?: string | null }>;
+  };
+  potential_risk_score?: number;
+  potential_risk_count?: number;
+  review_complete?: boolean;
 }
 
 export interface Contract {
@@ -56,7 +74,7 @@ export interface Contract {
   file_size_bytes: number;
   total_pages: number;
   contract_type: string;
-  status: 'PENDING' | 'PROCESSING' | 'READY' | 'FAILED';
+  status: 'PENDING' | 'UPLOADING' | 'PROCESSING' | 'INDEXING' | 'READY' | 'FAILED';
   cloudinary_url?: string;
   cloudinary_public_id?: string;
   is_guest?: boolean;

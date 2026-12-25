@@ -37,7 +37,7 @@ class Contract(Base):
     file_size_bytes = Column(Integer, nullable=False)
     total_pages = Column(Integer, default=0)
     contract_type = Column(String(50), default="UNCLASSIFIED") # NDA, MSA, SAAS, EMPLOYMENT
-    status = Column(String(30), default="PENDING") # PENDING, PROCESSING, READY, FAILED
+    status = Column(String(30), default="PENDING") # PENDING, UPLOADING, PROCESSING, INDEXING, READY, FAILED
     cloudinary_url = Column(String(1024), nullable=True)
     cloudinary_public_id = Column(String(255), nullable=True) # Cloudinary public asset ID for deletion
     is_guest = Column(Boolean, default=False, index=True)      # True if uploaded in guest session
@@ -93,6 +93,10 @@ class AuditReport(Base):
     status = Column(String(30), default="IN_PROGRESS") # IN_PROGRESS, COMPLETED, FAILED
     latency_ms = Column(Float, nullable=True)
     cost_usd = Column(Float, nullable=True)
+    coverage_json = Column(JSON, nullable=True)
+    potential_risk_score = Column(Float, default=0.0)
+    potential_risk_count = Column(Integer, default=0)
+    review_complete = Column(Boolean, default=False)
     created_at = Column(DateTime, default=utc_now)
 
     contract = relationship("Contract", back_populates="audits")
@@ -114,6 +118,11 @@ class RiskFinding(Base):
     proposed_redline = Column(Text, nullable=True)
     is_verified = Column(Boolean, default=False)
     confidence_score = Column(Float, default=1.0)
+    verification_status = Column(String(32), default="UNVERIFIED")
+    verification_method = Column(String(64), nullable=True)
+    matched_source_evidence = Column(Text, nullable=True)
+    verification_confidence = Column(Float, default=0.0)
+    analysis_method = Column(String(32), default="llm")
 
     audit = relationship("AuditReport", back_populates="findings")
 

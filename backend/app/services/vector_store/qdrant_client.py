@@ -3,35 +3,61 @@ from qdrant_client.http import models as qmodels
 from app.core.config import settings
 from typing import List, Dict, Any, Optional
 import logging
+import math
+import random
+import time
 
 import os
 
 logger = logging.getLogger(__name__)
+
+
+class QdrantIndexingError(RuntimeError):
+    """A point batch could not be confirmed in the configured Qdrant collection."""
+
+
+def _is_retryable(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status == 429 or 500 <= status < 600
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError)) or type(exc).__name__ in {
+        "ResponseHandlingException", "ReadTimeout", "ConnectTimeout", "ConnectError", "NetworkError"
+    }
 
 class QdrantService:
     def __init__(self):
         self.contract_collection = settings.QDRANT_COLLECTION_NAME
         self.legal_collection = settings.QDRANT_LEGAL_COLLECTION_NAME
         
-        is_cloud = bool(os.environ.get("RENDER") or os.environ.get("PORT") or os.environ.get("ENVIRONMENT") == "production")
+        is_cloud = bool(
+            os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT")
+            or os.environ.get("FLY_APP_NAME") or settings.ENVIRONMENT.lower() == "production"
+        )
         is_localhost = "localhost" in settings.QDRANT_URL or "127.0.0.1" in settings.QDRANT_URL
+        allow_memory = settings.QDRANT_ALLOW_IN_MEMORY_FALLBACK or (
+            not is_cloud and settings.ENVIRONMENT.lower() in {"development", "test"}
+        )
+        self._production = is_cloud
 
         if is_cloud and is_localhost and not settings.QDRANT_API_KEY:
-            logger.info("Cloud environment detected with local Qdrant URL. Initializing in-memory Qdrant vector store...")
-            self.client = QdrantClient(":memory:")
-            self._ensure_collections_exist()
-            return
+            raise RuntimeError("Production requires a reachable remote Qdrant URL; local/in-memory Qdrant is disabled")
 
         try:
             if settings.QDRANT_API_KEY:
-                self.client = QdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY, timeout=5)
+                self.client = QdrantClient(
+                    url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY,
+                    timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                )
             else:
-                self.client = QdrantClient(url=settings.QDRANT_URL, timeout=5)
+                self.client = QdrantClient(url=settings.QDRANT_URL, timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS)
             self.client.get_collections()
             self._ensure_collections_exist()
-            logger.info(f"Connected to Qdrant cluster at {settings.QDRANT_URL}")
+            logger.info("qdrant_connected", extra={"provider": "qdrant", "contract_id": "startup"})
         except Exception as e:
-            logger.warning(f"Could not connect to Qdrant at {settings.QDRANT_URL}: {e}. Switching to in-memory Qdrant vector store.")
+            if not allow_memory or is_cloud:
+                logger.error("qdrant_startup_failed", extra={"exception_class": type(e).__name__})
+                raise RuntimeError("Configured Qdrant is unavailable or incompatible; refusing volatile fallback") from e
+            logger.warning("qdrant_unavailable_using_local_memory", extra={"exception_class": type(e).__name__})
             self.client = QdrantClient(":memory:")
             self._ensure_collections_exist()
 
@@ -42,6 +68,8 @@ class QdrantService:
 
             # 1. Contract Collection (Private / Tenant-scoped)
             if self.contract_collection not in existing_names:
+                if self._production:
+                    raise RuntimeError(f"Required production collection '{self.contract_collection}' is missing")
                 self.client.create_collection(
                     collection_name=self.contract_collection,
                     vectors_config=qmodels.VectorParams(
@@ -60,9 +88,12 @@ class QdrantService:
                     field_schema=qmodels.PayloadSchemaType.BOOL
                 )
                 logger.info(f"Initialized Qdrant collection: {self.contract_collection}")
+            self._validate_collection_dimension(self.contract_collection)
 
             # 2. Indian Legal Knowledge Corpus (Shared across users)
             if self.legal_collection not in existing_names:
+                if self._production:
+                    raise RuntimeError(f"Required production collection '{self.legal_collection}' is missing")
                 self.client.create_collection(
                     collection_name=self.legal_collection,
                     vectors_config=qmodels.VectorParams(
@@ -86,16 +117,52 @@ class QdrantService:
                     field_schema=qmodels.PayloadSchemaType.KEYWORD
                 )
                 logger.info(f"Initialized Qdrant collection: {self.legal_collection}")
+            self._validate_collection_dimension(self.legal_collection)
 
         except Exception as e:
             logger.error(f"Error checking/creating Qdrant collections: {e}")
             raise
 
+    def _validate_collection_dimension(self, collection_name: str) -> None:
+        collection = self.client.get_collection(collection_name=collection_name)
+        vectors = collection.config.params.vectors
+        if isinstance(vectors, dict):
+            raise RuntimeError(
+                f"Collection '{collection_name}' uses named vectors; this application expects one unnamed vector"
+            )
+        else:
+            actual_dimension = getattr(vectors, "size", None)
+            actual_distance = str(getattr(vectors, "distance", "")).lower().split(".")[-1]
+        if actual_dimension != settings.EMBEDDING_DIMENSIONS:
+            raise RuntimeError(
+                f"Collection '{collection_name}' dimension {actual_dimension} does not match configured "
+                f"dimension {settings.EMBEDDING_DIMENSIONS}; existing data was not modified"
+            )
+        if actual_distance != "cosine":
+            raise RuntimeError(
+                f"Collection '{collection_name}' uses {actual_distance or 'unknown'} distance; expected cosine; existing data was not modified"
+            )
+
     # ----------------------------------------------------
     # Private Contract Operations
     # ----------------------------------------------------
-    def upsert_chunks(self, points: List[Dict[str, Any]]):
-        """Batch upserts chunk vectors and metadata payloads into legal_contracts."""
+    def upsert_chunks(self, points: List[Dict[str, Any]], request_id: str = "unknown") -> int:
+        """Idempotently upsert and verify every child point in bounded batches."""
+        if not points:
+            return 0
+        contract_ids = {p.get("contract_id") for p in points}
+        if len(contract_ids) != 1 or None in contract_ids:
+            raise ValueError("A Qdrant chunk batch must contain exactly one contract_id")
+        point_ids = [str(p.get("id", "")) for p in points]
+        if any(not point_id for point_id in point_ids) or len(set(point_ids)) != len(point_ids):
+            raise ValueError("Qdrant chunk point IDs must be present and unique")
+        for point in points:
+            vector = point.get("vector")
+            if not isinstance(vector, (list, tuple)) or len(vector) != settings.EMBEDDING_DIMENSIONS:
+                raise ValueError("Qdrant point vector has an invalid configured dimension")
+            if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in vector):
+                raise ValueError("Qdrant point vector contains invalid numeric values")
+
         qdrant_points = [
             qmodels.PointStruct(
                 id=p["id"],
@@ -113,15 +180,62 @@ class QdrantService:
             for p in points
         ]
 
-        batch_size = 100
-        for i in range(0, len(qdrant_points), batch_size):
-            batch = qdrant_points[i:i + batch_size]
-            self.client.upsert(
-                collection_name=self.contract_collection,
-                points=batch,
-                wait=True,
-            )
-        logger.info(f"Indexed {len(points)} contract chunks into {self.contract_collection}.")
+        batch_size = max(1, settings.QDRANT_UPSERT_BATCH_SIZE)
+        contract_id = next(iter(contract_ids))
+        completed_count = 0
+        for start in range(0, len(qdrant_points), batch_size):
+            batch = qdrant_points[start:start + batch_size]
+            batch_ids = [point.id for point in batch]
+            for attempt in range(max(0, settings.QDRANT_MAX_RETRIES) + 1):
+                stage_start = time.perf_counter()
+                try:
+                    result = self.client.upsert(
+                        collection_name=self.contract_collection,
+                        points=batch,
+                        wait=True,
+                        timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                    )
+                    status = getattr(result, "status", None)
+                    if status is not None and str(status).lower().split(".")[-1] != "completed":
+                        raise QdrantIndexingError("Qdrant did not confirm batch completion")
+                    retrieved = self.client.retrieve(
+                        collection_name=self.contract_collection,
+                        ids=batch_ids,
+                        with_payload=False,
+                        with_vectors=False,
+                        timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                    )
+                    retrieved_ids = {str(point.id) for point in retrieved}
+                    if retrieved_ids != set(batch_ids):
+                        raise QdrantIndexingError(
+                            f"Qdrant verification returned {len(retrieved_ids)} of {len(batch_ids)} points"
+                        )
+                    completed_count += len(batch)
+                    logger.info(
+                        "qdrant_batch_verified",
+                        extra={"request_id": request_id, "contract_id": contract_id,
+                               "stage": "qdrant_index_verification", "item_count": len(batch),
+                               "retry_attempt": attempt, "duration_ms": round((time.perf_counter() - stage_start) * 1000, 2)},
+                    )
+                    break
+                except Exception as exc:
+                    retryable = _is_retryable(exc)
+                    logger.warning(
+                        "qdrant_batch_failed",
+                        extra={"request_id": request_id, "contract_id": contract_id,
+                               "stage": "qdrant_upsert", "item_count": len(batch),
+                               "retry_attempt": attempt, "duration_ms": round((time.perf_counter() - stage_start) * 1000, 2),
+                               "exception_class": type(exc).__name__,
+                               "safe_error_message": f"Qdrant batch failed (retryable={retryable})"},
+                    )
+                    if not retryable or attempt >= settings.QDRANT_MAX_RETRIES:
+                        raise QdrantIndexingError(
+                            f"Qdrant indexed {completed_count} of {len(points)} requested points; batch verification failed"
+                        ) from exc
+                    time.sleep(min(4.0, 0.4 * (2 ** attempt)) + random.uniform(0, 0.2))
+        if completed_count != len(points):
+            raise QdrantIndexingError(f"Qdrant indexed {completed_count} of {len(points)} requested points")
+        return completed_count
 
     def delete_contract_points(self, contract_id: str) -> bool:
         """
@@ -148,6 +262,52 @@ class QdrantService:
         except Exception as e:
             logger.error(f"Failed to delete points for contract_id={contract_id} in Qdrant: {e}")
             return False
+
+    def reconcile_contract_points(self, contract_id: str, keep_ids: set[str], request_id: str = "unknown") -> int:
+        """Remove stale points for one contract after all desired points are verified."""
+        query_filter = qmodels.Filter(
+            must=[qmodels.FieldCondition(key="contract_id", match=qmodels.MatchValue(value=contract_id))]
+        )
+        stale_ids = []
+        offset = None
+        while True:
+            page, offset = self.client.scroll(
+                collection_name=self.contract_collection,
+                scroll_filter=query_filter,
+                limit=256,
+                offset=offset,
+                with_payload=False,
+                with_vectors=False,
+                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            )
+            stale_ids.extend(str(point.id) for point in page if str(point.id) not in keep_ids)
+            if offset is None:
+                break
+
+        for start in range(0, len(stale_ids), max(1, settings.QDRANT_UPSERT_BATCH_SIZE)):
+            batch = stale_ids[start:start + max(1, settings.QDRANT_UPSERT_BATCH_SIZE)]
+            self.client.delete(
+                collection_name=self.contract_collection,
+                points_selector=qmodels.PointIdsList(points=batch),
+                wait=True,
+                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            )
+        if stale_ids:
+            remaining = self.client.retrieve(
+                collection_name=self.contract_collection,
+                ids=stale_ids,
+                with_payload=False,
+                with_vectors=False,
+                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            )
+            if remaining:
+                raise QdrantIndexingError("Qdrant stale point reconciliation could not be verified")
+        logger.info(
+            "qdrant_contract_points_reconciled",
+            extra={"request_id": request_id, "contract_id": contract_id,
+                   "stage": "qdrant_index_verification", "item_count": len(keep_ids)},
+        )
+        return len(keep_ids)
 
     def search_dense(self, query_vector: List[float], contract_id: str, limit: int = 20) -> List[Dict[str, Any]]:
         """Searches dense embeddings with a hard contract_id payload filter."""

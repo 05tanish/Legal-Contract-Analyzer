@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from typing import Any
 
 from app.core.config import settings
 from app.core.observability import profile_stage
@@ -8,10 +9,11 @@ from app.services.rag.hybrid_search import hybrid_search_engine
 from app.services.rag.reranker import legal_reranker
 
 logger = logging.getLogger(__name__)
+_MAX_PARENT_CONTEXT_CHARS = 12000
 
 
 async def retriever_node(state: ContractAuditState):
-    """Run bounded hybrid searches with lexical reranking and shared per-audit BM25."""
+    """Retrieve each playbook rule independently and preserve its outcome/order."""
     contract_id = state["contract_id"]
     rules = state.get("playbook_rules", [])
     all_chunks = state.get("all_chunks", [])
@@ -21,34 +23,67 @@ async def retriever_node(state: ContractAuditState):
 
     with profile_stage("bm25_index_build", request_id, audit_id=audit_id, item_count=len(all_chunks)):
         sparse_index = hybrid_search_engine.build_sparse_index(all_chunks)
-
     semaphore = asyncio.Semaphore(max(1, settings.RETRIEVAL_MAX_CONCURRENCY))
 
-    async def retrieve_one(rule):
-        category = rule.get("category", "")
-        with profile_stage("query_construction", request_id, audit_id=audit_id):
-            unacceptable = " ".join(rule.get("unacceptable_triggers", []))
-            query = f"{category} {rule.get('standard_requirement', '')} {unacceptable}"
-        async with semaphore:
-            candidates = await hybrid_search_engine.search(
-                query=query,
-                contract_id=contract_id,
-                all_contract_chunks=all_chunks,
-                top_k=15,
-                sparse_index=sparse_index,
-                request_id=request_id,
-                audit_id=audit_id,
+    async def retrieve_one(index: int, rule: dict[str, Any]) -> dict[str, Any]:
+        category = str(rule.get("category") or f"Rule {index + 1}")
+        rule_id = f"rule_{index}:{category}"
+        try:
+            with profile_stage("query_construction", request_id, audit_id=audit_id):
+                triggers = rule.get("unacceptable_triggers") or []
+                query = " ".join(filter(None, [category, rule.get("standard_requirement", ""), " ".join(map(str, triggers))]))
+            async with semaphore:
+                candidates = await hybrid_search_engine.search(
+                    query=query, contract_id=contract_id, all_contract_chunks=all_chunks,
+                    top_k=15, sparse_index=sparse_index, request_id=request_id, audit_id=audit_id,
+                )
+            with profile_stage("lexical_reranking", request_id, audit_id=audit_id, item_count=len(candidates)):
+                reranked = legal_reranker.rerank(query=query, candidates=candidates, top_n=4)
+            if not reranked:
+                return {"rule_id": rule_id, "rule_index": index, "category": category,
+                        "status": "NO_RESULTS", "chunks": [], "error": None}
+            with profile_stage("parent_context_enrichment", request_id, audit_id=audit_id, item_count=len(reranked)):
+                for item in reranked:
+                    parent = parent_map.get(item.get("parent_id")) or item.get("content", "")
+                    item["parent_full_text"] = parent[:_MAX_PARENT_CONTEXT_CHARS]
+            return {"rule_id": rule_id, "rule_index": index, "category": category,
+                    "status": "SUCCESS", "chunks": reranked, "error": None}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(
+                "rule_retrieval_failed",
+                extra={"request_id": request_id, "audit_id": audit_id, "rule_id": rule_id,
+                       "stage": "rule_retrieval", "exception_class": type(exc).__name__},
             )
-        with profile_stage("lexical_reranking", request_id, audit_id=audit_id, item_count=len(candidates)):
-            reranked = legal_reranker.rerank(query=query, candidates=candidates, top_n=4)
-        with profile_stage("parent_context_enrichment", request_id, audit_id=audit_id, item_count=len(reranked)):
-            for item in reranked:
-                parent_id = item.get("parent_id")
-                item["parent_full_text"] = parent_map.get(parent_id, item["content"])
-        return category, reranked
+            return {"rule_id": rule_id, "rule_index": index, "category": category,
+                    "status": "FAILED", "chunks": [], "error": type(exc).__name__}
 
-    # gather preserves playbook rule order; semaphore caps provider and Qdrant load.
-    results = await asyncio.gather(*(retrieve_one(rule) for rule in rules))
-    retrieved_contexts = {category: contexts for category, contexts in results}
-    logger.info("retrieval_completed", extra={"request_id": request_id, "audit_id": audit_id, "item_count": len(results)})
-    return {"retrieved_contexts": retrieved_contexts}
+    # gather(return_exceptions=True) ensures one unexpected task-level failure
+    # cannot erase independent rule outcomes. retrieve_one already translates
+    # operational failures to FAILED while cancellation remains cancellation.
+    raw = await asyncio.gather(
+        *(retrieve_one(index, rule) for index, rule in enumerate(rules)), return_exceptions=True
+    )
+    outcomes = []
+    for index, item in enumerate(raw):
+        if isinstance(item, BaseException):
+            rule = rules[index]
+            outcomes.append({"rule_id": f"rule_{index}:{rule.get('category', '')}", "rule_index": index,
+                             "category": rule.get("category", f"Rule {index + 1}"), "status": "FAILED",
+                             "chunks": [], "error": type(item).__name__})
+        else:
+            outcomes.append(item)
+    logger.info(
+        "retrieval_completed",
+        extra={"request_id": request_id, "audit_id": audit_id, "item_count": len(outcomes),
+               "retrieved_rule_count": sum(o["status"] == "SUCCESS" for o in outcomes),
+               "failed_rule_count": sum(o["status"] == "FAILED" for o in outcomes)},
+    )
+    # Keep the legacy category map for clients/debuggers. Duplicate categories
+    # are also represented without loss in the ordered rule outcomes.
+    legacy_contexts = {}
+    for outcome in outcomes:
+        legacy_contexts[outcome["rule_id"]] = outcome["chunks"]
+        legacy_contexts.setdefault(outcome["category"], outcome["chunks"])
+    return {"retrieved_contexts": legacy_contexts, "retrieval_rule_outcomes": outcomes}

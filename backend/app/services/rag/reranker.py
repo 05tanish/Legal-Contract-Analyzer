@@ -1,39 +1,35 @@
-from typing import List, Dict, Any
-import logging
+from typing import Any
 
-logger = logging.getLogger(__name__)
+from app.services.rag.hybrid_search import tokenize_legal_text
+
 
 class LegalReranker:
-    """
-    Lightweight lexical reranker. This is a heuristic over RRF rank and exact
-    query-term matches; it is not a neural cross-encoder.
-    """
+    """Deterministic lexical heuristic over RRF rank; not a cross-encoder."""
 
     @staticmethod
-    def rerank(query: str, candidates: List[Dict[str, Any]], top_n: int = 6) -> List[Dict[str, Any]]:
-        if not candidates:
+    def rerank(query: str, candidates: list[dict[str, Any]], top_n: int = 6) -> list[dict[str, Any]]:
+        if not candidates or top_n <= 0:
             return []
+        query_tokens = tokenize_legal_text(query)
+        query_terms = set(query_tokens)
+        # Ignore common connective words so frequent terms do not dominate.
+        stop_words = {"the", "and", "for", "with", "from", "under", "this", "that", "shall", "must", "agreement"}
+        informative = {term for term in query_terms if term not in stop_words and len(term) > 1}
+        scored: list[tuple[float, int, dict[str, Any]]] = []
+        for original_rank, candidate in enumerate(candidates):
+            content = candidate.get("content") or ""
+            doc_tokens = set(tokenize_legal_text(content))
+            matches = informative & doc_tokens
+            coverage = len(matches) / max(1, len(informative))
+            # Exact identifier matches (e.g. Section 73 or 12.3) get a modest
+            # boost, while plain single tokens get only coverage weighting.
+            legal_ids = {term for term in informative if any(ch.isdigit() for ch in term)}
+            id_matches = legal_ids & doc_tokens
+            rrf = float(candidate.get("rrf_score", 0.0) or 0.0)
+            score = rrf * (1.0 + 0.6 * coverage + 0.35 * len(id_matches))
+            scored.append((score, original_rank, {**candidate, "rerank_score": round(score, 6)}))
+        scored.sort(key=lambda entry: (-entry[0], entry[1], str(entry[2].get("chunk_id", ""))))
+        return [entry[2] for entry in scored[:top_n]]
 
-        # If Cohere API or BGE cross-encoder is configured, compute cross-attention here.
-        # Fallback scoring heuristic combines RRF score with keyword density of legal keywords.
-        scored_candidates = []
-        query_terms = set(query.lower().split())
-
-        for c in candidates:
-            base_score = c.get("rrf_score", 0.0) * 10
-            content_lower = c["content"].lower()
-
-            # Bonus for exact query term matches (e.g. section numbers, specific legal terms)
-            term_matches = sum(1 for term in query_terms if term in content_lower)
-            lexical_multiplier = 1.0 + (0.2 * term_matches)
-
-            final_score = base_score * lexical_multiplier
-            c_copy = c.copy()
-            c_copy["rerank_score"] = round(final_score, 4)
-            scored_candidates.append(c_copy)
-
-        scored_candidates.sort(key=lambda x: x["rerank_score"], reverse=True)
-        return scored_candidates[:top_n]
 
 legal_reranker = LegalReranker()
-

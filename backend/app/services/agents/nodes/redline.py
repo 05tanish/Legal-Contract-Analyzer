@@ -1,79 +1,78 @@
-from app.services.agents.state import ContractAuditState
 import logging
+
 from app.core.observability import profile_stage
+from app.services.agents.state import ContractAuditState
 
 logger = logging.getLogger(__name__)
 
+WEIGHTS = {"CRITICAL": 35.0, "HIGH": 20.0, "MEDIUM": 10.0, "LOW": 5.0, "ACCEPTABLE": 0.0}
+
+
 async def redline_node(state: ContractAuditState):
-    """
-    Synthesizes overall contract risk, generates executive review summary,
-    and formats negotiation redline recommendations.
-    """
-    with profile_stage("risk_calculation", state.get("request_id", "unknown"), audit_id=state.get("audit_id", "unknown"), item_count=len(state.get("verified_findings", []))):
+    with profile_stage("risk_calculation", state.get("request_id", "unknown"),
+                       audit_id=state.get("audit_id", "unknown"),
+                       item_count=len(state.get("verified_findings", []))):
         return _calculate_risk(state)
 
 
 def _calculate_risk(state):
     findings = state.get("verified_findings", [])
-    
-    # Severity weight scoring
-    weights = {
-        "CRITICAL": 35.0,
-        "HIGH": 20.0,
-        "MEDIUM": 10.0,
-        "LOW": 5.0,
-        "ACCEPTABLE": 0.0
-    }
+    confirmed = [finding for finding in findings if finding.get("is_verified") is True
+                 and finding.get("analysis_method", "llm") == "llm"]
+    potential = [finding for finding in findings if (finding.get("is_verified") is not True
+                 or finding.get("analysis_method", "llm") != "llm")
+                 and str(finding.get("severity", "LOW")).upper() != "ACCEPTABLE"]
 
-    raw_score = 0.0
-    critical_count = 0
-    high_count = 0
+    def raw_score(items):
+        return min(100.0, round(sum(WEIGHTS.get(str(f.get("severity", "LOW")).upper(), 5.0)
+                                   for f in items), 1))
 
-    for f in findings:
-        sev = f.get("severity", "LOW").upper()
-        raw_score += weights.get(sev, 5.0)
-        if sev == "CRITICAL":
-            critical_count += 1
-        elif sev == "HIGH":
-            high_count += 1
-
-    overall_score = min(100.0, round(raw_score, 1))
-
-    # Risk level classification
-    if overall_score >= 60.0 or critical_count > 0:
-        risk_level = "CRITICAL"
-    elif overall_score >= 35.0 or high_count > 0:
-        risk_level = "HIGH"
-    elif overall_score >= 15.0:
-        risk_level = "MEDIUM"
+    confirmed_score = raw_score(confirmed)
+    potential_score = raw_score(potential)
+    critical_count = sum(str(f.get("severity", "")).upper() == "CRITICAL" for f in confirmed)
+    high_count = sum(str(f.get("severity", "")).upper() == "HIGH" for f in confirmed)
+    if confirmed_score >= 60 or critical_count:
+        level = "CRITICAL"
+    elif confirmed_score >= 35 or high_count:
+        level = "HIGH"
+    elif confirmed_score >= 15:
+        level = "MEDIUM"
     else:
-        risk_level = "LOW"
+        level = "LOW"
 
-    # Executive Summary Generation
-    summary_parts = [
-        f"Contract audit completed against the '{state.get('playbook_name', 'Standard Playbook')}' benchmark.",
-        f"Overall Risk Assessment: {risk_level} (Score: {overall_score}/100).",
-        f"Detected {critical_count} Critical, {high_count} High-risk deviations requiring legal redlines."
-    ]
-
+    coverage = state.get("audit_coverage", {})
+    rule_outcomes = state.get("extraction_rule_outcomes", [])
     failed_rules = state.get("failed_extraction_rules", [])
-    if failed_rules:
-        summary_parts.append(
-            f"Review incomplete: extraction failed for {len(failed_rules)} playbook rule(s). "
-            "The displayed risk score may understate clauses that could not be reviewed."
+    incomplete = not coverage.get("complete", False)
+    if not coverage and rule_outcomes:
+        incomplete = any(outcome.get("status") not in ("EXTRACTED", "NO_RELEVANT_EVIDENCE")
+                         for outcome in rule_outcomes)
+    parts = [
+        f"Contract audit reviewed the '{state.get('playbook_name', 'Standard Playbook')}' benchmark.",
+        f"Confirmed risk: {level} (score {confirmed_score}/100) based only on evidence verified on the cited page.",
+        f"Potential unverified indicators: {len(potential)} finding(s), separate potential score {potential_score}/100; these are not confirmed risks.",
+        f"Detected {critical_count} verified Critical and {high_count} verified High-risk deviations.",
+    ]
+    if incomplete:
+        parts.append(
+            "REVIEW INCOMPLETE: one or more playbook rules were not fully reviewed. "
+            "The confirmed score is not a safety assessment and may understate contract risk."
         )
-
-    actionable_findings = [f for f in findings if f.get("severity") in ("CRITICAL", "HIGH")]
-    if actionable_findings:
-        summary_parts.append("\nTop Key Action Items for Negotiation:")
-        for idx, af in enumerate(actionable_findings[:3], start=1):
-            summary_parts.append(f"{idx}. {af.get('clause_category')}: {af.get('deviation_explanation')} (Page {af.get('page_number')})")
-
-    executive_summary = "\n".join(summary_parts)
+    if failed_rules:
+        parts.append(f"Retrieval or extraction failed for {len(failed_rules)} rule(s).")
+    actions = [f for f in confirmed if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH")]
+    if actions:
+        parts.append("Top verified negotiation actions:")
+        parts.extend(f"{idx}. {f.get('clause_category')}: {f.get('deviation_explanation')} (Page {f.get('page_number')})"
+                     for idx, f in enumerate(actions[:3], 1))
+    elif potential:
+        parts.append("Unverified potential findings require review before relying on this score.")
 
     return {
-        "overall_risk_score": overall_score,
-        "risk_level": risk_level,
-        "executive_summary": executive_summary
+        "overall_risk_score": confirmed_score,
+        "potential_risk_score": potential_score,
+        "potential_risk_count": len(potential),
+        "risk_level": level,
+        "review_complete": not incomplete,
+        "executive_summary": "\n".join(parts),
     }
-

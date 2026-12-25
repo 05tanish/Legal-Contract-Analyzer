@@ -96,7 +96,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
       <div className="space-y-3">
         {filtered.length === 0 ? (
           <div className="text-center p-8 saas-card bg-white dark:bg-[#131418] border border-neutral-200 dark:border-[#23252a] text-neutral-500 dark:text-neutral-400 text-xs rounded-lg">
-            No issues found matching your search. Everything looks clear under these filters.
+            No findings match the current filters. Check the audit coverage status before drawing conclusions.
           </div>
         ) : (
           filtered.map((item) => {
@@ -120,7 +120,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded border uppercase tracking-wider shrink-0 ${badge.class}`}
                     >
-                      {badge.label}
+                      {item.is_verified ? badge.label : 'UNVERIFIED POTENTIAL'}
                     </span>
 
                     <h4 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 truncate">
@@ -173,6 +173,14 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                       <div className="evidence-box">
                         {item.original_text}
                       </div>
+                      <p className={`mt-1 text-[11px] ${item.is_verified ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                        {item.analysis_method === 'deterministic_trigger' ? 'Citation evidence' : 'Evidence status'}: {item.verification_status ?? (item.is_verified ? 'VERIFIED' : 'UNVERIFIED')}
+                        {item.verification_method ? ` · ${item.verification_method}` : ''}
+                        {item.analysis_method === 'deterministic_trigger' ? ' · Rule analysis remains unreviewed' : ''}
+                      </p>
+                      {item.matched_source_evidence && item.verification_status === 'VERIFIED_FUZZY' && (
+                        <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">Similar source text: {item.matched_source_evidence}</p>
+                      )}
                     </div>
 
                     {/* Deviation Analysis & Corporate Rule */}

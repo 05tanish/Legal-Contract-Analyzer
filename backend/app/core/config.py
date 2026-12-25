@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: str = ""
     QDRANT_COLLECTION_NAME: str = "legal_contracts"
     QDRANT_LEGAL_COLLECTION_NAME: str = "indian_legal_corpus"
+    QDRANT_ALLOW_IN_MEMORY_FALLBACK: bool = False
+    QDRANT_OPERATION_TIMEOUT_SECONDS: float = 10.0
+    QDRANT_UPSERT_BATCH_SIZE: int = 100
+    QDRANT_MAX_RETRIES: int = 2
 
     # Redis / Celery
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -40,6 +44,8 @@ class Settings(BaseSettings):
     DEFAULT_EMBEDDING_MODEL: str = "text-embedding-3-large"
     # Sentence Transformers (all-MiniLM-L6-v2) produces 384-dim vectors.
     EMBEDDING_DIMENSIONS: int = 384
+    EMBEDDING_TIMEOUT_SECONDS: float = 30.0
+    EMBEDDING_MAX_RETRIES: int = 2
 
     # Bounded concurrency for rule-level audit extraction. Keep conservative for
     # shared provider rate limits; deployments can tune after observing latency.

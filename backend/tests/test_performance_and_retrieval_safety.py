@@ -48,7 +48,7 @@ async def test_extractor_keeps_successful_rule_when_another_rule_fails(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_unverified_high_risk_finding_is_retained_and_scored():
+async def test_unverified_high_risk_finding_is_retained_as_potential_risk():
     finding = ExtractedFinding(
         clause_category="Liability", severity="HIGH",
         original_text="This quotation is not present in source text and should remain unverified.",
@@ -66,5 +66,8 @@ async def test_unverified_high_risk_finding_is_retained_and_scored():
     assert verified["verified_findings"][0]["is_verified"] is False
 
     risk = await redline_node({**state, **verified})
-    assert risk["overall_risk_score"] == 20.0
-    assert risk["risk_level"] == "HIGH"
+    assert risk["overall_risk_score"] == 0.0
+    assert risk["potential_risk_score"] == 20.0
+    assert risk["potential_risk_count"] == 1
+    assert risk["risk_level"] == "LOW"
+    assert risk["review_complete"] is False

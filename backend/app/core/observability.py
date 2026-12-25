@@ -19,8 +19,17 @@ def profile_stage(stage: str, correlation_id: str, **fields):
     outcome = "ok"
     try:
         yield
-    except BaseException:
+    except BaseException as exc:
         outcome = "error"
+        fields["exception_class"] = type(exc).__name__
+        # Provider errors can contain request details. Keep logs useful without
+        # copying response bodies, URLs, credentials, or contract text.
+        status = getattr(exc, "status_code", None)
+        fields["safe_error_message"] = (
+            f"External operation returned HTTP {status}"
+            if isinstance(status, int)
+            else "Stage operation failed; inspect the server traceback"
+        )
         raise
     finally:
         logging.getLogger("performance").info(
@@ -66,6 +75,7 @@ class JsonFormatter(logging.Formatter):
             "audit_id", "contract_id", "model", "request_count", "item_count",
             "provider", "token_count", "cost_usd",
             "failed_rules",
+            "exception_class", "safe_error_message", "retry_attempt",
         ):
             value = getattr(record, field, None)
             if value is not None:

@@ -1,4 +1,5 @@
 import uuid
+import hashlib
 from typing import List, Dict, Any
 import re
 
@@ -44,7 +45,11 @@ class HierarchicalChunker:
                 parent_chunks_temp.append(" ".join(current_parent_words))
 
             for parent_text in parent_chunks_temp:
-                parent_id = str(uuid.uuid4())
+                parent_digest = hashlib.sha256(parent_text.encode("utf-8")).hexdigest()
+                parent_id = str(uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"contractiq:{contract_id}:parent:{page_num}:{chunk_index}:{parent_digest}",
+                ))
 
                 # Extract section title candidate
                 section_title = None
@@ -79,7 +84,11 @@ class HierarchicalChunker:
                 for i in range(0, len(words), step):
                     child_words = words[i:i + self.child_max_words]
                     child_text = " ".join(child_words)
-                    child_id = str(uuid.uuid4())
+                    child_digest = hashlib.sha256(child_text.encode("utf-8")).hexdigest()
+                    child_id = str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"contractiq:{contract_id}:child:{page_num}:{chunk_index}:{child_digest}",
+                    ))
 
                     # Contextual prefix: attach page & section context to child
                     context_prefix = f"[Page {page_num}" + (f" | {section_title}" if section_title else "") + "]: "

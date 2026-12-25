@@ -77,6 +77,11 @@ async def run_contract_audit(
             status_code=403,
             detail="You do not have permission to run an audit on this contract."
         )
+    if contract.status != "READY":
+        raise HTTPException(
+            status_code=409,
+            detail=f"This contract is not ready for audit (status: {contract.status}). Complete indexing first.",
+        )
 
     # Load all chunks for this contract
     with profile_stage("audit_chunk_load", request_id, audit_id=audit_id):
@@ -89,78 +94,21 @@ async def run_contract_audit(
 
     # Self-healing auto-indexing if contract was previously uploaded without chunks
     if not db_chunks:
+        from app.api.v1.contracts import ContractIndexingError, _index_contract
         try:
-            from app.core.config import settings
-            from app.services.ingestion.parser import DocumentParser
-            from app.services.ingestion.chunker import HierarchicalChunker
-            from app.services.embedding.embedder import embedding_service
-            from app.services.vector_store.qdrant_client import qdrant_service
-
-            file_path = contract.file_path
-            if not os.path.exists(file_path):
-                basename = os.path.basename(file_path)
-                for cand in [
-                    os.path.join(settings.UPLOAD_DIR, basename),
-                    os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../uploads", basename)),
-                    os.path.abspath(os.path.join(os.path.dirname(__file__), "../../uploads", basename)),
-                ]:
-                    if os.path.exists(cand):
-                        file_path = cand
-                        break
-                else:
-                    if getattr(contract, "cloudinary_url", None):
-                        from app.services.storage.cloudinary_service import cloudinary_service
-                        local_cache = os.path.join(settings.UPLOAD_DIR, f"{contract.id}_{contract.filename}")
-                        await cloudinary_service.download_file(contract.cloudinary_url, local_cache)
-                        if os.path.exists(local_cache):
-                            file_path = local_cache
-
-            parsed_doc = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id)
-            chunker = HierarchicalChunker()
-            chunks_data_new = await asyncio.to_thread(
-                chunker.chunk_document, contract_id=contract.id, pages=parsed_doc["pages"]
-            )
-
-            child_chunks = [c for c in chunks_data_new if not c.get("is_parent", False)]
-            if child_chunks:
-                search_texts = [c.get("search_content", c["content"]) for c in child_chunks]
-                embeddings = await embedding_service.get_batch_embeddings(search_texts)
-                if len(embeddings) != len(child_chunks):
-                    raise RuntimeError("Embedding provider returned an incomplete batch")
-                qdrant_points = []
-                for c, emb in zip(child_chunks, embeddings):
-                    c_copy = c.copy()
-                    c_copy["vector"] = emb
-                    qdrant_points.append(c_copy)
-                await asyncio.to_thread(qdrant_service.upsert_chunks, qdrant_points)
-
-            new_db_chunks = [
-                ContractChunk(
-                    id=c["id"],
-                    contract_id=contract.id,
-                    chunk_index=c["chunk_index"],
-                    page_number=c["page_number"],
-                    section_title=c.get("section_title"),
-                    content=c["content"],
-                    parent_id=c.get("parent_id"),
-                    is_parent=c.get("is_parent", False),
-                    metadata_json=c.get("metadata", {})
-                )
-                for c in chunks_data_new
-            ]
-            db.add_all(new_db_chunks)
-            contract.status = "READY"
-            await db.commit()
-
+            await _index_contract(contract, db, request_id)
             chunks_res = await db.execute(
                 select(ContractChunk)
                 .where(ContractChunk.contract_id == contract_id)
                 .order_by(ContractChunk.chunk_index.asc())
             )
             db_chunks = chunks_res.scalars().all()
-        except Exception as e:
-            logger.error(f"Auto-indexing failed for contract {contract_id}: {e}")
-            raise HTTPException(status_code=400, detail="We were unable to prepare this document for review. Please try re-uploading the file.")
+        except ContractIndexingError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Document indexing failed during {exc.stage}; retry indexing before auditing.",
+                headers={"X-Contract-ID": contract.id},
+            ) from exc
 
     if not db_chunks:
         raise HTTPException(status_code=400, detail="Unable to extract readable text from this document. Please ensure the PDF is not blank or corrupted.")
@@ -218,7 +166,11 @@ async def run_contract_audit(
         overall_risk_score=result_state["overall_risk_score"],
         risk_level=result_state["risk_level"],
         executive_summary=result_state["executive_summary"],
-        status="COMPLETED",
+        status="COMPLETED" if result_state.get("review_complete", False) else "PARTIAL",
+        coverage_json=result_state.get("audit_coverage", {}),
+        potential_risk_score=result_state.get("potential_risk_score", 0.0),
+        potential_risk_count=result_state.get("potential_risk_count", 0),
+        review_complete=result_state.get("review_complete", False),
         latency_ms=round(duration_ms, 2),
         # Structured-output usage is not exposed consistently by all configured
         # providers, so leave cost unknown instead of persisting a fabricated value.
@@ -226,8 +178,7 @@ async def run_contract_audit(
     )
     with profile_stage("audit_report_persistence", request_id, audit_id=audit_id):
         db.add(audit_report)
-        await db.commit()
-        await db.refresh(audit_report)
+        await db.flush()
 
     # Save individual risk findings
     db_findings = []
@@ -248,7 +199,12 @@ async def run_contract_audit(
             deviation_explanation=f.get("deviation_explanation"),
             proposed_redline=f.get("proposed_redline"),
             is_verified=bool(f.get("is_verified", False)),
-            confidence_score=float(f.get("confidence_score", 1.0) if f.get("confidence_score") is not None else 1.0)
+            confidence_score=float(f.get("confidence_score", 1.0) if f.get("confidence_score") is not None else 1.0),
+            verification_status=f.get("verification_status", "UNVERIFIED"),
+            verification_method=f.get("verification_method"),
+            matched_source_evidence=f.get("matched_source_evidence"),
+            verification_confidence=float(f.get("verification_confidence", 0.0) or 0.0),
+            analysis_method=f.get("analysis_method", "llm"),
         ))
     with profile_stage("finding_persistence", request_id, audit_id=audit_id, item_count=len(db_findings)):
         db.add_all(db_findings)
@@ -314,7 +270,7 @@ async def stream_contract_audit(
         yield f"data: {json.dumps({'status': 'STARTING', 'progress': 10, 'message': 'Classifying contract layout...'})}\n\n"
         await asyncio.sleep(0.5)
 
-        yield f"data: {json.dumps({'status': 'RETRIEVING', 'progress': 35, 'message': 'Running hybrid search & cross-encoder reranking across playbook rules...'})}\n\n"
+        yield f"data: {json.dumps({'status': 'RETRIEVING', 'progress': 35, 'message': 'Running hybrid search and lexical reranking across playbook rules...'})}\n\n"
         await asyncio.sleep(0.5)
 
         yield f"data: {json.dumps({'status': 'EXTRACTING', 'progress': 65, 'message': 'Auditing clauses with Instructor & Pydantic schema validation...'})}\n\n"

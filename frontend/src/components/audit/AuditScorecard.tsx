@@ -44,13 +44,22 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
     }
   };
 
-  const config = getRiskConfig(audit.risk_level);
+  const reviewIncomplete = audit.review_complete === false || audit.status === 'PARTIAL';
+  const baseConfig = getRiskConfig(audit.risk_level);
+  const config = reviewIncomplete ? {
+    textColor: 'text-amber-700 dark:text-amber-300',
+    bgColor: 'bg-amber-50 dark:bg-amber-950/30',
+    borderColor: 'border-amber-300 dark:border-amber-800',
+    icon: AlertTriangle,
+    label: 'INCOMPLETE REVIEW',
+    subtext: 'Some playbook rules were not reviewed. Do not rely on this as a safety assessment.',
+  } : baseConfig;
   const Icon = config.icon;
 
-  const criticalCount = audit.findings.filter((f) => f.severity === 'CRITICAL').length;
-  const highCount = audit.findings.filter((f) => f.severity === 'HIGH').length;
-  const mediumCount = audit.findings.filter((f) => f.severity === 'MEDIUM').length;
-  const lowCount = audit.findings.filter((f) => f.severity === 'LOW' || f.severity === 'ACCEPTABLE').length;
+  const criticalCount = audit.findings.filter((f) => f.is_verified && f.severity === 'CRITICAL').length;
+  const highCount = audit.findings.filter((f) => f.is_verified && f.severity === 'HIGH').length;
+  const mediumCount = audit.findings.filter((f) => f.is_verified && f.severity === 'MEDIUM').length;
+  const lowCount = audit.findings.filter((f) => f.is_verified && (f.severity === 'LOW' || f.severity === 'ACCEPTABLE')).length;
 
   const handleCopySummary = () => {
     if (audit.executive_summary) {
@@ -79,10 +88,30 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
             {config.subtext}
           </p>
           <div className="mt-3 flex items-center space-x-2">
-            <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 shadow-xs font-mono">
-              Risk Score: {audit.overall_risk_score} / 100
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 shadow-xs font-mono">
+              Confirmed Risk Score: {audit.overall_risk_score} / 100
             </span>
           </div>
+          {reviewIncomplete && (
+            <div role="alert" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-left text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+              Review incomplete: {audit.coverage?.failed_rules ?? 0} rule(s) failed and {audit.coverage?.unreviewed_rules ?? 0} rule(s) had insufficient coverage. The confirmed score is not a safety assessment.
+            </div>
+          )}
+          {audit.coverage?.rule_outcomes?.some((rule) => rule.status !== 'EXTRACTED') && (
+            <details className="mt-2 text-xs text-neutral-600 dark:text-neutral-300">
+              <summary className="cursor-pointer">Show rule review coverage</summary>
+              <ul className="mt-1 space-y-1 pl-4">
+                {audit.coverage.rule_outcomes.filter((rule) => rule.status !== 'EXTRACTED').map((rule) => (
+                  <li key={rule.rule_id}>{rule.category}: {rule.status}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {!!audit.potential_risk_count && (
+            <div className="mt-2 text-xs text-amber-800 dark:text-amber-300">
+              {audit.potential_risk_count} unverified potential risk(s); potential score {audit.potential_risk_score ?? 0}/100.
+            </div>
+          )}
         </div>
 
         {/* Right Column: Breakdown & Metrics */}

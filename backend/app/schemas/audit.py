@@ -29,6 +29,7 @@ class ExtractedFinding(BaseModel):
     deviation_explanation: str = Field(description="Why this clause deviates from corporate policy or Indian law")
     proposed_redline: str = Field(description="Proposed revised wording to mitigate risk")
     confidence_score: float = Field(default=1.0, ge=0.0, le=1.0)
+    analysis_method: Literal["llm", "deterministic_trigger"] = "llm"
     legal_citations: List[LegalCitation] = Field(default_factory=list, description="Referenced Indian Acts or Precedents")
 
 class AuditAnalysisResult(BaseModel):
@@ -49,6 +50,11 @@ class FindingResponse(BaseModel):
     proposed_redline: Optional[str] = None
     is_verified: bool
     confidence_score: float
+    verification_status: str = "UNVERIFIED"
+    verification_method: Optional[str] = None
+    matched_source_evidence: Optional[str] = None
+    verification_confidence: float = 0.0
+    analysis_method: str = "llm"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -64,6 +70,10 @@ class AuditReportResponse(BaseModel):
     cost_usd: Optional[float] = None
     created_at: datetime
     findings: List[FindingResponse] = []
+    coverage: Optional[Dict[str, Any]] = Field(default=None, validation_alias="coverage_json")
+    potential_risk_score: float = 0.0
+    potential_risk_count: int = 0
+    review_complete: bool = True
 
     model_config = ConfigDict(from_attributes=True)
 
