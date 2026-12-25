@@ -203,7 +203,7 @@ async def _index_contract(
         safe_message = (
             str(exc)
             if isinstance(exc, (ContractIndexingError, EmbeddingProviderError, QdrantIndexingError))
-            else f"Indexing failed ({type(exc).__name__})"
+            else f"{stage}: indexing failed ({type(exc).__name__})"
         )
         logger.exception(
             "contract_indexing_failed",

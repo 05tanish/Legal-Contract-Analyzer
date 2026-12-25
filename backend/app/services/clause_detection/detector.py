@@ -93,7 +93,7 @@ CATEGORY_METADATA = {
 
 # Rule-based fallback keywords for zero-shot clause identification
 HEURISTIC_PATTERNS = {
-    "non_compete": re.compile(r'\b(restraint of trade|non[- ]compete|covenant not to compete|shall not engage in any competing)\b', re.IGNORECASE),
+    "non_compete": re.compile(r'\b(restraint of trade|non[- ]compete|covenants? not to compete|shall not engage in any competing)\b', re.IGNORECASE),
     "cap_on_liability": re.compile(r'\b(aggregate liability shall not exceed|limitation of liability|maximum liability|cap on liability)\b', re.IGNORECASE),
     "uncapped_liability": re.compile(r'\b(unlimited liability|no limitation of liability shall apply|uncapped liability)\b', re.IGNORECASE),
     "indemnity": re.compile(r'\b(indemnify|hold harmless|defend and hold harmless|indemnification)\b', re.IGNORECASE),

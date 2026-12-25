@@ -25,18 +25,47 @@ async def retriever_node(state: ContractAuditState):
         sparse_index = hybrid_search_engine.build_sparse_index(all_chunks)
     semaphore = asyncio.Semaphore(max(1, settings.RETRIEVAL_MAX_CONCURRENCY))
 
+    queries = []
+    for index, rule in enumerate(rules):
+        with profile_stage("query_construction", request_id, audit_id=audit_id):
+            triggers = rule.get("unacceptable_triggers") or []
+            queries.append(" ".join(filter(None, [
+                str(rule.get("category") or f"Rule {index + 1}"),
+                str(rule.get("standard_requirement") or ""),
+                " ".join(map(str, triggers)),
+            ])))
+
+    batch_results = None
+    if callable(getattr(hybrid_search_engine, "search_many", None)) and queries:
+        try:
+            batch_results = await hybrid_search_engine.search_many(
+                queries=queries, contract_id=contract_id, all_contract_chunks=all_chunks,
+                top_k=15, sparse_index=sparse_index, request_id=request_id, audit_id=audit_id,
+            )
+            if len(batch_results) != len(queries):
+                raise RuntimeError("Batch retrieval returned a result count that does not match the rules")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Shared batch failures are explicitly attached to each affected
+            # rule; they cannot masquerade as a no-evidence result.
+            batch_results = [exc for _ in queries]
+
     async def retrieve_one(index: int, rule: dict[str, Any]) -> dict[str, Any]:
         category = str(rule.get("category") or f"Rule {index + 1}")
         rule_id = f"rule_{index}:{category}"
         try:
-            with profile_stage("query_construction", request_id, audit_id=audit_id):
-                triggers = rule.get("unacceptable_triggers") or []
-                query = " ".join(filter(None, [category, rule.get("standard_requirement", ""), " ".join(map(str, triggers))]))
-            async with semaphore:
-                candidates = await hybrid_search_engine.search(
-                    query=query, contract_id=contract_id, all_contract_chunks=all_chunks,
-                    top_k=15, sparse_index=sparse_index, request_id=request_id, audit_id=audit_id,
-                )
+            query = queries[index]
+            if batch_results is not None:
+                candidates = batch_results[index]
+                if isinstance(candidates, BaseException):
+                    raise candidates
+            else:
+                async with semaphore:
+                    candidates = await hybrid_search_engine.search(
+                        query=query, contract_id=contract_id, all_contract_chunks=all_chunks,
+                        top_k=15, sparse_index=sparse_index, request_id=request_id, audit_id=audit_id,
+                    )
             with profile_stage("lexical_reranking", request_id, audit_id=audit_id, item_count=len(candidates)):
                 reranked = legal_reranker.rerank(query=query, candidates=candidates, top_n=4)
             if not reranked:

@@ -465,6 +465,7 @@ async def test_audit_runs_for_ready_contract(monkeypatch):
     final_result.scalars.return_value.first.return_value = audit_response
     db = MagicMock()
     db.execute = AsyncMock(side_effect=[contract_result, chunks_result, final_result])
+    db.flush = AsyncMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
     db.add = MagicMock()

@@ -75,6 +75,10 @@ async def verifier_node(state: ContractAuditState):
         else:
             page_text[page] = _join_overlapping_chunks(child_page_parts[page], merge_overlap=True)
     normalized_pages = {page: _normalize_evidence(text) for page, text in page_text.items()}
+    raw_page_sources = {
+        page: [content for _, content in (parent_page_parts.get(page) or child_page_parts.get(page, []))]
+        for page in page_text
+    }
     fallback_source = _normalize_evidence(state.get("contract_text", ""))
     all_source = _normalize_evidence(" ".join(page_text.values()) or fallback_source)
     verified_findings = []
@@ -103,7 +107,9 @@ async def verifier_node(state: ContractAuditState):
                 status, method = "INVALID_PAGE", "page_not_present_in_contract"
             else:
                 source_page = normalized_pages.get(requested_page)
-                if source_page is not None and original_quote in page_text.get(requested_page, ""):
+                if source_page is not None and any(
+                    original_quote in source for source in raw_page_sources.get(requested_page, [])
+                ):
                     status, method, matched, confidence = "VERIFIED_EXACT", "exact_page_substring", original_quote, 1.0
                 elif source_page is not None and normalized_quote in source_page:
                     start = source_page.find(normalized_quote)

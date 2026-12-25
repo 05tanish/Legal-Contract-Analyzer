@@ -104,7 +104,7 @@ def _initial_state(contract: Contract, chunks: list[ContractChunk], request_id: 
     chunks_data = [{
         "id": chunk.id,
         "page_number": chunk.page_number,
-        "chunk_index": chunk.chunk_index,
+        "chunk_index": getattr(chunk, "chunk_index", 0),
         "section_title": chunk.section_title,
         "content": chunk.content,
         "parent_id": chunk.parent_id,
@@ -140,8 +140,10 @@ def _initial_state(contract: Contract, chunks: list[ContractChunk], request_id: 
 
 
 async def _run_graph(initial_state: dict, progress: ProgressCallback | None = None) -> dict:
+    request_id = initial_state.get("request_id", "unknown")
+    audit_id = initial_state.get("audit_id", "unknown")
     if progress is None:
-        with profile_stage("audit_workflow", initial_state["request_id"], audit_id=initial_state["audit_id"]):
+        with profile_stage("audit_workflow", request_id, audit_id=audit_id):
             return await audit_graph.ainvoke(initial_state)
 
     state = dict(initial_state)
@@ -152,7 +154,7 @@ async def _run_graph(initial_state: dict, progress: ProgressCallback | None = No
         "verifier": (82, "Verifying complete quotations and page citations"),
         "redline": (92, "Calculating confirmed and potential risk"),
     }
-    with profile_stage("audit_workflow", initial_state["request_id"], audit_id=initial_state["audit_id"]):
+    with profile_stage("audit_workflow", request_id, audit_id=audit_id):
         async for update in audit_graph.astream(initial_state, stream_mode="updates"):
             for node_name, node_result in update.items():
                 if isinstance(node_result, dict):

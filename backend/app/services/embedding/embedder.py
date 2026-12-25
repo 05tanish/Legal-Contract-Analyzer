@@ -13,6 +13,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.observability import profile_stage
+from app.core.llm_router import llm_router
 
 logger = logging.getLogger(__name__)
 
@@ -121,8 +122,6 @@ def _validate_vectors(vectors: list[Any], expected_count: int, expected_dim: int
 
 
 async def _openai_embeddings(texts: list[str], request_id: str = "unknown") -> list[list[float]]:
-    from app.core.llm_router import llm_router
-
     expected_dim = settings.EMBEDDING_DIMENSIONS
     for attempt in range(max(0, settings.EMBEDDING_MAX_RETRIES) + 1):
         try:

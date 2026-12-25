@@ -409,6 +409,10 @@ class QdrantService:
             with_payload=True
         ).points
 
+        return self._format_dense_hits(results)
+
+    @staticmethod
+    def _format_dense_hits(results) -> List[Dict[str, Any]]:
         return [
             {
                 "chunk_id": (hit.payload or {}).get("chunk_id"),
@@ -420,6 +424,55 @@ class QdrantService:
             }
             for hit in results
         ]
+
+    def search_dense_batch(
+        self, query_vectors: List[List[float]], contract_id: str, limit: int = 20
+    ) -> List[List[Dict[str, Any]]]:
+        """Search several vectors for one contract in one Qdrant round trip.
+
+        The result list preserves request order. Older qdrant-client versions
+        without query_batch_points use the existing single-query method.
+        """
+        if not query_vectors:
+            return []
+        self._validate_embedding_fingerprint(self.contract_collection)
+        for vector in query_vectors:
+            if len(vector) != settings.EMBEDDING_DIMENSIONS or not all(
+                isinstance(value, (int, float)) and math.isfinite(value) for value in vector
+            ):
+                raise ValueError("Qdrant query vector has an invalid configured dimension or value")
+
+        batch_query = getattr(self.client, "query_batch_points", None)
+        query_request = getattr(qmodels, "QueryRequest", None)
+        if not callable(batch_query) or query_request is None:
+            logger.info("qdrant_batch_query_unavailable_using_single_queries", extra={
+                "collection": self.contract_collection, "contract_id": contract_id,
+                "item_count": len(query_vectors),
+            })
+            return [self.search_dense(vector, contract_id, limit) for vector in query_vectors]
+
+        query_filter = qmodels.Filter(must=[
+            qmodels.FieldCondition(
+                key="contract_id", match=qmodels.MatchValue(value=contract_id)
+            ),
+            qmodels.FieldCondition(
+                key="is_parent", match=qmodels.MatchValue(value=False)
+            ),
+        ])
+        requests = [
+            query_request(query=vector, filter=query_filter, limit=limit, with_payload=True)
+            for vector in query_vectors
+        ]
+        responses = batch_query(
+            collection_name=self.contract_collection,
+            requests=requests,
+            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+        )
+        if len(responses) != len(query_vectors):
+            raise QdrantIndexingError(
+                f"Qdrant returned {len(responses)} search results for {len(query_vectors)} queries"
+            )
+        return [self._format_dense_hits(response.points) for response in responses]
 
     # ----------------------------------------------------
     # Indian Legal Corpus Operations
