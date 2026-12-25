@@ -285,9 +285,11 @@ export async function reindexContract(contractId: string): Promise<Contract> {
 export async function runAudit(
   contractId: string,
   onProgress?: (event: AuditProgressEvent) => void,
+  signal?: AbortSignal,
 ): Promise<AuditReport> {
   const res = await fetch(`${API_BASE}/audit/${contractId}/stream`, {
     headers: getHeaders(),
+    signal,
   });
   if (res.status === 401 || res.status === 403) {
     const err = await res.json().catch(() => ({}));
@@ -305,16 +307,25 @@ export async function runAudit(
   const decoder = new TextDecoder();
   let buffer = '';
   let completedAuditId: string | undefined;
+  let completedReport: AuditReport | undefined;
   let streamFailure: string | undefined;
+  let lastProgressKey = '';
   const parseFrames = (frames: string[]) => {
     for (const frame of frames) {
       const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
         .map((line) => line.slice(5).trim()).join('\n');
       if (!data) continue;
       const event = JSON.parse(data) as AuditProgressEvent;
-      onProgress?.(event);
+      const progressKey = `${event.status}:${event.progress ?? ''}:${event.message ?? ''}`;
+      if (progressKey !== lastProgressKey || event.report) {
+        lastProgressKey = progressKey;
+        onProgress?.(event);
+      }
       if (event.status === 'FAILED') streamFailure = event.message || 'The audit failed. Please try again.';
-      if (event.status === 'COMPLETED' || event.status === 'PARTIAL') completedAuditId = event.audit_id;
+      if (event.status === 'COMPLETED' || event.status === 'PARTIAL') {
+        completedAuditId = event.audit_id;
+        if (event.report) completedReport = event.report;
+      }
     }
   };
   try {
@@ -335,6 +346,9 @@ export async function runAudit(
   }
   if (streamFailure) throw new Error(streamFailure);
   if (!completedAuditId) throw new Error('The audit stream ended before a report was persisted. Please check the audit history.');
+  if (completedReport && completedReport.id === completedAuditId) {
+    return completedReport;
+  }
   const report = await fetchLatestAudit(contractId);
   if (!report || report.id !== completedAuditId) {
     throw new Error('The audit completed, but its saved report could not be confirmed. Refresh the audit history.');

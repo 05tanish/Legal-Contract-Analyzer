@@ -111,10 +111,20 @@ async def init_db():
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;"))
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cleanup_status VARCHAR(30) DEFAULT 'NONE';"))
                     await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS cleanup_retries INTEGER DEFAULT 0;"))
+                    await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS audit_lease_owner VARCHAR(36);"))
+                    await conn.execute(text("ALTER TABLE contracts ADD COLUMN IF NOT EXISTS audit_lease_expires_at TIMESTAMP;"))
                 except Exception as e:
                     logger.debug(f"Schema check note: {e}")
         logger.info("Database tables initialized successfully with primary engine.")
     except Exception as err:
+        if is_cloud:
+            logger.exception("production_database_initialization_failed", extra={
+                "exception_class": type(err).__name__,
+                "safe_error_message": "Configured production database is unavailable; refusing volatile SQLite fallback.",
+            })
+            raise RuntimeError(
+                "Configured production database is unavailable; durable state cannot use an embedded SQLite fallback"
+            ) from err
         logger.warning(f"Primary database connection failed or timed out ({err}). Falling back to embedded SQLite for zero-downtime startup...")
         await switch_to_sqlite()
         async with engine.begin() as conn:

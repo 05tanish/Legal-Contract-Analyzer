@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Copy, Check, RefreshCw } from 'lucide-react';
 import { AuditReport } from '../../types';
 
@@ -8,7 +8,7 @@ interface AuditScorecardProps {
   isReindexing?: boolean;
 }
 
-export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex, isReindexing }) => {
+export const AuditScorecard: React.FC<AuditScorecardProps> = React.memo(({ audit, onReindex, isReindexing }) => {
   const [copied, setCopied] = useState(false);
 
   const getRiskConfig = (level: string) => {
@@ -56,10 +56,20 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
   } : baseConfig;
   const Icon = config.icon;
 
-  const criticalCount = audit.findings.filter((f) => f.is_verified && f.severity === 'CRITICAL').length;
-  const highCount = audit.findings.filter((f) => f.is_verified && f.severity === 'HIGH').length;
-  const mediumCount = audit.findings.filter((f) => f.is_verified && f.severity === 'MEDIUM').length;
-  const lowCount = audit.findings.filter((f) => f.is_verified && (f.severity === 'LOW' || f.severity === 'ACCEPTABLE')).length;
+  const { criticalCount, highCount, mediumCount, lowCount } = useMemo(() => {
+    let critical = 0;
+    let high = 0;
+    let medium = 0;
+    let low = 0;
+    for (const f of audit.findings) {
+      if (!f.is_verified) continue;
+      if (f.severity === 'CRITICAL') critical += 1;
+      else if (f.severity === 'HIGH') high += 1;
+      else if (f.severity === 'MEDIUM') medium += 1;
+      else if (f.severity === 'LOW' || f.severity === 'ACCEPTABLE') low += 1;
+    }
+    return { criticalCount: critical, highCount: high, mediumCount: medium, lowCount: low };
+  }, [audit.findings]);
 
   const handleCopySummary = () => {
     if (audit.executive_summary) {
@@ -198,4 +208,4 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
       )}
     </div>
   );
-};
+});

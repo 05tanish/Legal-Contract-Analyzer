@@ -30,6 +30,7 @@ from app.services.ingestion.chunker import HierarchicalChunker
 from app.services.embedding.embedder import embedding_service, EmbeddingProviderError
 from app.services.vector_store.qdrant_client import qdrant_service, QdrantIndexingError
 from app.services.storage.cloudinary_service import cloudinary_service
+from app.services.ingestion.indexing_jobs import complete_indexing_job_in_transaction, enqueue_indexing_job
 from app.services.clause_detection.detector import clause_detector
 from app.core.observability import profile_stage
 
@@ -46,6 +47,10 @@ class ContractIndexingError(RuntimeError):
     def __init__(self, stage: str, safe_message: str):
         super().__init__(safe_message)
         self.stage = stage
+
+
+class StaleIndexingLease(ContractIndexingError):
+    """Worker no longer owns the durable job and must not publish READY."""
 
 
 def _chunk_data_from_rows(rows: list[ContractChunk], contract_id: str) -> list[dict]:
@@ -71,6 +76,7 @@ def _chunk_data_from_rows(rows: list[ContractChunk], contract_id: str) -> list[d
 
 async def _parse_contract_file(contract: Contract, request_id: str) -> dict:
     file_path = contract.file_path
+    downloaded_temp_path = ""
     if not os.path.exists(file_path):
         candidates = [
             os.path.join(settings.UPLOAD_DIR, os.path.basename(file_path)),
@@ -80,10 +86,11 @@ async def _parse_contract_file(contract: Contract, request_id: str) -> dict:
         file_path = next((candidate for candidate in candidates if os.path.exists(candidate)), "")
         if not file_path and contract.cloudinary_url:
             os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
-            file_path = os.path.join(settings.UPLOAD_DIR, f"{contract.id}_{os.path.basename(contract.filename)}")
-            downloaded = await cloudinary_service.download_file(contract.cloudinary_url, file_path)
-            if not downloaded or not os.path.exists(file_path):
-                file_path = ""
+            temp_path = os.path.join(settings.UPLOAD_DIR, f"{contract.id}_{uuid.uuid4().hex}_{os.path.basename(contract.filename)}")
+            downloaded = await cloudinary_service.download_file(contract.cloudinary_url, temp_path)
+            if downloaded and os.path.exists(temp_path):
+                file_path = temp_path
+                downloaded_temp_path = temp_path
     if not file_path:
         raise ContractIndexingError("file_read", "Stored PDF could not be retrieved")
     try:
@@ -96,6 +103,10 @@ async def _parse_contract_file(contract: Contract, request_id: str) -> dict:
         raise
     except Exception as exc:
         raise ContractIndexingError("pdf_parsing", "Stored PDF could not be parsed") from exc
+    finally:
+        if downloaded_temp_path:
+            with suppress(OSError):
+                os.remove(downloaded_temp_path)
 
 
 async def _index_contract(
@@ -104,6 +115,8 @@ async def _index_contract(
     request_id: str,
     parsed_doc: Optional[dict] = None,
     force_rechunk: bool = False,
+    indexing_job_id: Optional[str] = None,
+    indexing_lease_owner: Optional[str] = None,
 ) -> Contract:
     """Idempotently index stable chunk IDs, verify Qdrant, then commit DB chunks/READY."""
     stage = "chunking"
@@ -190,6 +203,16 @@ async def _index_contract(
                     )
                     for chunk in chunks_data
                 ])
+            if indexing_job_id:
+                stage = "indexing_lease_validation"
+                completed = await complete_indexing_job_in_transaction(
+                    db, indexing_job_id, indexing_lease_owner or ""
+                )
+                if not completed:
+                    raise StaleIndexingLease(
+                        "indexing_lease_validation", "Indexing job lease expired or was claimed by another worker"
+                    )
+                stage = "postgres_persistence"
             contract.status = "READY"
             contract.error_message = None
             await db.commit()
@@ -213,12 +236,17 @@ async def _index_contract(
         # Qdrant may already contain verified points. Keep them: stable point IDs
         # make the next retry an overwrite, not a duplicate. PostgreSQL and Qdrant
         # do not share a transaction, so the contract remains non-READY until DB commit.
-        with suppress(Exception):
-            failed = await db.get(Contract, contract.id)
-            if failed:
-                failed.status = "FAILED"
-                failed.error_message = f"{stage}: {safe_message}"[:500]
-                await db.commit()
+        # For durable worker runs (indexing_job_id set), retry_or_fail_indexing_job owns
+        # the PROCESSING vs terminal FAILED transition so transient retries never flash FAILED.
+        if not isinstance(exc, StaleIndexingLease) and not indexing_job_id:
+            with suppress(Exception):
+                failed = await db.get(Contract, contract.id)
+                if failed:
+                    failed.status = "FAILED"
+                    failed.error_message = f"{stage}: {safe_message}"[:500]
+                    await db.commit()
+        if isinstance(exc, StaleIndexingLease):
+            raise
         raise ContractIndexingError(stage, safe_message) from exc
 
 @router.post("/upload", response_model=ContractResponse)
@@ -262,21 +290,57 @@ async def upload_contract(
     # Stream to disk in bounded blocks instead of holding the entire upload in RAM.
     bytes_written = 0
     upload_hash = hashlib.sha256()
-    with profile_stage("upload_file_read_and_store", request_id):
-        async with aiofiles.open(file_path, "wb") as buffer:
-            while block := await file.read(1024 * 1024):
-                bytes_written += len(block)
-                if bytes_written > settings.MAX_FILE_SIZE_MB * 1024 * 1024:
-                    await buffer.close()
-                    os.remove(file_path)
-                    raise HTTPException(status_code=413, detail="The PDF exceeds the maximum upload size.")
-                upload_hash.update(block)
-                await buffer.write(block)
+    pdf_header = bytearray()
+    try:
+        with profile_stage("upload_file_read_and_store", request_id):
+            async with aiofiles.open(file_path, "wb") as buffer:
+                while block := await file.read(1024 * 1024):
+                    bytes_written += len(block)
+                    if bytes_written > settings.MAX_FILE_SIZE_MB * 1024 * 1024:
+                        raise HTTPException(status_code=413, detail="The PDF exceeds the maximum upload size.")
+                    if len(pdf_header) < 1024:
+                        pdf_header.extend(block[:1024 - len(pdf_header)])
+                    upload_hash.update(block)
+                    await buffer.write(block)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(file_path)
+        raise
+    if b"%PDF-" not in pdf_header:
+        with suppress(OSError):
+            os.remove(file_path)
+        raise HTTPException(status_code=400, detail="The uploaded file does not contain a valid PDF header.")
+
+    file_digest = upload_hash.hexdigest()
+    owner_filter = (
+        Contract.user_id == current_user.id
+        if current_user
+        else and_(Contract.is_guest == True, Contract.guest_session_id == guest_session_id)
+    )
+    inflight_result = await db.execute(
+        select(Contract)
+        .where(
+            owner_filter,
+            Contract.file_hash == file_digest,
+            Contract.status.in_(("UPLOADING", "PROCESSING", "INDEXING")),
+        )
+        .order_by(Contract.created_at.desc())
+        .limit(1)
+    )
+    existing_inflight = inflight_result.scalars().first()
+    if existing_inflight:
+        with suppress(OSError):
+            os.remove(file_path)
+        existing_job = await enqueue_indexing_job(db, existing_inflight, request_id)
+        await db.commit()
+        await db.refresh(existing_inflight)
+        response = ContractResponse.model_validate(existing_inflight)
+        return response.model_copy(update={"indexing_job_id": existing_job.id})
 
     contract = Contract(
         filename=file.filename,
         file_path=file_path,
-        file_hash=upload_hash.hexdigest(),
+        file_hash=file_digest,
         file_size_bytes=bytes_written,
         total_pages=0,
         status="UPLOADING",
@@ -295,41 +359,9 @@ async def upload_contract(
             os.remove(file_path)
         raise
 
-    # 2. Parse document structure using layout-aware parser
-    try:
-        with profile_stage("upload_pdf_parse", request_id):
-            parsed_doc = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id)
-    except Exception as e:
-        contract.status = "FAILED"
-        contract.error_message = "PDF parsing failed; verify the file is a valid, unencrypted PDF."
-        await db.commit()
-        logger.exception("pdf_parse_failed", extra={"request_id": request_id, "contract_id": contract.id,
-                                                     "stage": "pdf_parsing", "exception_class": type(e).__name__})
-        raise HTTPException(
-            status_code=500,
-            detail="We were unable to read this PDF document. Please make sure the file is not password-protected or corrupted.",
-            headers={"X-Contract-ID": contract.id},
-        ) from e
-
-    if parsed_doc["total_pages"] == 0 or not any(page.get("content", "").strip() for page in parsed_doc["pages"]):
-        contract.status = "FAILED"
-        contract.error_message = "No selectable text was found; OCR is not configured."
-        await db.commit()
-        raise HTTPException(
-            status_code=422,
-            detail="No selectable text was found in this PDF. OCR is not configured; upload a searchable PDF to continue.",
-            headers={"X-Contract-ID": contract.id},
-        )
-
-    with profile_stage("upload_processing_state", request_id, contract_id=contract.id):
-        contract.file_hash = parsed_doc["file_hash"]
-        contract.file_size_bytes = parsed_doc["file_size_bytes"]
-        contract.total_pages = parsed_doc["total_pages"]
-        contract.status = "PROCESSING"
-        await db.commit()
-
-    # 4. Cloudinary upload FIRST - before heavy embedding so PDF is persisted
-    #    even if the container gets OOM-killed during embedding.
+    # Persist the source before queuing. Parsing, embeddings and vector indexing
+    # run in the database-backed worker, so the API never reports READY early.
+    cloud_info = None
     try:
         clean_name = re.sub(r'[^a-zA-Z0-9_.\-]', '_', file.filename)
         public_id = f"{contract.id}_{os.path.splitext(clean_name)[0]}"
@@ -339,22 +371,36 @@ async def upload_contract(
                 public_id=public_id,
                 folder="guest_contracts" if is_guest_upload else "contracts"
             )
-        if cloud_info:
-            contract.cloudinary_url = cloud_info.get("secure_url")
-            contract.cloudinary_public_id = cloud_info.get("public_id")
-            await db.commit()
-            logger.info("Contract %s stored in Cloudinary", contract.id)
     except Exception as e:
-        logger.warning(f"Cloudinary upload non-blocking note: {e}")
+        logger.warning("cloudinary_source_upload_failed", extra={
+            "request_id": request_id, "contract_id": contract.id, "stage": "upload_cloudinary",
+            "exception_class": type(e).__name__,
+            "safe_error_message": "Local source retained; durable worker storage must be shared or remote.",
+        })
+    if cloud_info:
+        contract.cloudinary_url = cloud_info.get("secure_url")
+        contract.cloudinary_public_id = cloud_info.get("public_id")
+        with profile_stage("upload_cloudinary_metadata_persistence", request_id, contract_id=contract.id):
+            await db.commit()
+        logger.info("contract_source_stored_remotely", extra={
+            "request_id": request_id, "contract_id": contract.id, "stage": "upload_cloudinary",
+        })
 
-    try:
-        contract = await _index_contract(contract, db, request_id, parsed_doc=parsed_doc)
-    except ContractIndexingError as exc:
+    production_runtime = settings.ENVIRONMENT.lower() == "production" or bool(os.environ.get("RENDER"))
+    if production_runtime and not contract.cloudinary_url and not settings.INDEXING_SHARED_UPLOADS:
+        contract.status = "FAILED"
+        contract.error_message = "Durable indexing storage is unavailable; configure Cloudinary or shared uploads."
+        await db.commit()
         raise HTTPException(
             status_code=503,
-            detail=f"The document was stored, but {exc.stage} did not complete. Retry indexing before auditing.",
+            detail="Upload was saved, but durable worker storage is not configured. Please contact support.",
             headers={"X-Contract-ID": contract.id},
-        ) from exc
+        )
+
+    with profile_stage("indexing_job_persistence", request_id, contract_id=contract.id):
+        job = await enqueue_indexing_job(db, contract, request_id)
+        await db.commit()
+        await db.refresh(contract)
 
     # Cache metadata for instant PDF streaming
     with profile_stage("upload_response_preparation", request_id):
@@ -367,7 +413,8 @@ async def upload_contract(
             "cloudinary_url": contract.cloudinary_url,
             "filename": contract.filename
         }
-        return contract
+        response = ContractResponse.model_validate(contract)
+        return response.model_copy(update={"indexing_job_id": job.id})
 
 
 @router.post("/{contract_id}/retry-indexing", response_model=ContractResponse)
@@ -655,6 +702,11 @@ async def delete_contract(
         raise HTTPException(status_code=404, detail="Contract not found.")
 
     validate_contract_access(contract, current_user, guest_session_id)
+    if contract.status in {"UPLOADING", "PROCESSING", "INDEXING"}:
+        raise HTTPException(
+            status_code=409,
+            detail="This document is still being indexed. Delete it after indexing reaches a terminal state.",
+        )
 
     # 1. Qdrant vectors deletion
     qdrant_deleted = await asyncio.to_thread(qdrant_service.delete_contract_points, contract_id)

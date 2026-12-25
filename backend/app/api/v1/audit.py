@@ -7,6 +7,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import datetime, timedelta
 from collections.abc import Awaitable, Callable
 from typing import Optional
 
@@ -14,11 +15,12 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.observability import profile_stage
+from app.core.config import settings
 from app.core.security import (
     get_client_guest_session_id,
     get_current_user_optional,
@@ -27,7 +29,7 @@ from app.core.security import (
     validate_contract_access,
 )
 from app.db.models import AuditReport, Contract, ContractChunk, RiskFinding
-from app.db.session import get_db
+from app.db.session import AsyncSessionLocal, get_db
 from app.schemas.audit import AuditReportResponse
 from app.services.agents.workflow import audit_graph
 
@@ -49,25 +51,76 @@ def get_default_playbook_rules():
     return "Generic Commercial Playbook", []
 
 
-async def _try_database_audit_lock(db: AsyncSession, contract_id: str) -> bool:
-    """Use a transaction advisory lock on PostgreSQL; process lock covers SQLite."""
+async def _claim_audit_lease(db: AsyncSession, contract_id: str, owner: str) -> bool:
+    now = datetime.utcnow()
+    result = await db.execute(
+        update(Contract).where(
+            Contract.id == contract_id,
+            or_(Contract.audit_lease_owner.is_(None),
+                Contract.audit_lease_expires_at.is_(None),
+                Contract.audit_lease_expires_at <= now),
+        ).values(audit_lease_owner=owner,
+                 audit_lease_expires_at=now + timedelta(seconds=max(30, settings.AUDIT_LEASE_SECONDS)))
+    )
+    await db.commit()
+    return bool(result.rowcount)
+
+
+async def _renew_audit_lease(
+    contract_id: str, owner: str, stopped: asyncio.Event, audit_id: str
+) -> None:
+    interval = max(10.0, settings.AUDIT_LEASE_SECONDS / 3)
+    while not stopped.is_set():
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=interval)
+            return
+        except TimeoutError:
+            pass
+        try:
+            async with AsyncSessionLocal() as lease_db:
+                now = datetime.utcnow()
+                result = await lease_db.execute(
+                    update(Contract).where(
+                        Contract.id == contract_id, Contract.audit_lease_owner == owner,
+                        Contract.audit_lease_expires_at > now,
+                    ).values(audit_lease_expires_at=now + timedelta(
+                        seconds=max(30, settings.AUDIT_LEASE_SECONDS)
+                    ))
+                )
+                await lease_db.commit()
+            if not result.rowcount:
+                logger.error("audit_lease_lost", extra={
+                    "contract_id": contract_id, "stage": "audit_lease_renewal",
+                    "audit_id": audit_id, "safe_error_message": "Audit lease is no longer owned by this request",
+                })
+                return
+        except Exception as exc:
+            # The final report transaction validates ownership and expiry. A
+            # temporary heartbeat error therefore cannot allow stale writes.
+            logger.warning("audit_lease_renewal_failed", extra={
+                "contract_id": contract_id, "stage": "audit_lease_renewal",
+                "audit_id": audit_id, "exception_class": type(exc).__name__,
+            })
+
+
+async def _release_audit_lease(contract_id: str, owner: str) -> None:
     try:
-        bind = db.get_bind()
-        if getattr(getattr(bind, "dialect", None), "name", None) != "postgresql":
-            return True
-        result = await db.execute(
-            text("SELECT pg_try_advisory_xact_lock(hashtext(:contract_id))"),
-            {"contract_id": f"contractiq:audit:{contract_id}"},
-        )
-        return bool(result.scalar())
-    except (AttributeError, TypeError):
-        # Lightweight unit fakes have no SQLAlchemy bind. Production sessions
-        # use PostgreSQL or SQLite and take the corresponding lock path above.
-        return True
+        async with AsyncSessionLocal() as lease_db:
+            await lease_db.execute(
+                update(Contract).where(
+                    Contract.id == contract_id, Contract.audit_lease_owner == owner,
+                ).values(audit_lease_owner=None, audit_lease_expires_at=None)
+            )
+            await lease_db.commit()
+    except Exception as exc:
+        logger.warning("audit_lease_release_failed", extra={
+            "contract_id": contract_id, "stage": "audit_lease_release",
+            "audit_id": owner, "exception_class": type(exc).__name__,
+        })
 
 
 @contextlib.asynccontextmanager
-async def _audit_execution_guard(contract_id: str, db: AsyncSession):
+async def _audit_execution_guard(contract_id: str, db: AsyncSession, audit_id: str = "unknown"):
     async with _lock_registry_guard:
         lock, users = _contract_audit_locks.get(contract_id, (asyncio.Lock(), 0))
         _contract_audit_locks[contract_id] = (lock, users + 1)
@@ -78,11 +131,33 @@ async def _audit_execution_guard(contract_id: str, db: AsyncSession):
                 _contract_audit_locks.pop(contract_id, None)
             raise HTTPException(status_code=409, detail="An audit is already running for this contract.")
         await lock.acquire()
+    lease_owner = str(uuid.uuid4())
+    renewer = None
     try:
-        if not await _try_database_audit_lock(db, contract_id):
-            raise HTTPException(status_code=409, detail="An audit is already running for this contract.")
-        yield
+        if isinstance(db, AsyncSession):
+            try:
+                with profile_stage("audit_lease_acquisition", audit_id, audit_id=audit_id,
+                                   contract_id=contract_id):
+                    claimed = await _claim_audit_lease(db, contract_id, lease_owner)
+            except Exception:
+                await db.rollback()
+                raise
+            if not claimed:
+                raise HTTPException(status_code=409, detail="An audit is already running for this contract.")
+            stopped = asyncio.Event()
+            renewer = asyncio.create_task(_renew_audit_lease(contract_id, lease_owner, stopped, audit_id))
+            yield lease_owner
+        else:
+            # Minimal test doubles use the per-process lock only. Production
+            # FastAPI dependencies are AsyncSession instances and use DB leases.
+            yield None
     finally:
+        if renewer:
+            stopped.set()
+            renewer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await renewer
+            await _release_audit_lease(contract_id, lease_owner)
         lock.release()
         async with _lock_registry_guard:
             current_lock, users = _contract_audit_locks.get(contract_id, (lock, 1))
@@ -166,7 +241,7 @@ async def _run_graph(initial_state: dict, progress: ProgressCallback | None = No
 
 async def _persist_audit_result(
     contract_id: str, audit_id: str, result_state: dict, started_at: float,
-    request_id: str, db: AsyncSession,
+    request_id: str, db: AsyncSession, lease_owner: str | None = None,
 ) -> AuditReport:
     audit_report = AuditReport(
         id=audit_id,
@@ -183,6 +258,22 @@ async def _persist_audit_result(
         cost_usd=None,
     )
     try:
+        if lease_owner:
+            now = datetime.utcnow()
+            lease_update = await db.execute(
+                update(Contract).where(
+                    Contract.id == contract_id,
+                    Contract.audit_lease_owner == lease_owner,
+                    Contract.audit_lease_expires_at > now,
+                ).values(audit_lease_expires_at=now + timedelta(
+                    seconds=max(30, settings.AUDIT_LEASE_SECONDS)
+                ))
+            )
+            if not lease_update.rowcount:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The audit lease expired before the report could be saved. Please run the audit again.",
+                )
         with profile_stage("audit_report_persistence", request_id, audit_id=audit_id):
             db.add(audit_report)
             await db.flush()
@@ -228,7 +319,7 @@ async def _persist_audit_result(
 
 async def _execute_audit(
     contract: Contract, request_id: str, audit_id: str, db: AsyncSession,
-    progress: ProgressCallback | None = None,
+    progress: ProgressCallback | None = None, lease_owner: str | None = None,
 ) -> AuditReport:
     started = time.perf_counter()
     with profile_stage("audit_chunk_load", request_id, audit_id=audit_id):
@@ -242,10 +333,6 @@ async def _execute_audit(
         from app.api.v1.contracts import ContractIndexingError, _index_contract
         try:
             await _index_contract(contract, db, request_id)
-            # _index_contract commits its transaction; take a fresh database
-            # advisory lock before starting the expensive audit graph.
-            if not await _try_database_audit_lock(db, contract.id):
-                raise HTTPException(status_code=409, detail="An audit is already running for this contract.")
             chunk_result = await db.execute(
                 select(ContractChunk).where(ContractChunk.contract_id == contract.id)
                 .order_by(ContractChunk.chunk_index.asc())
@@ -261,8 +348,13 @@ async def _execute_audit(
         raise HTTPException(status_code=400, detail="Unable to extract readable text from this document.")
 
     initial_state = _initial_state(contract, db_chunks, request_id, audit_id)
+    # End the chunk-loading transaction before the graph makes network calls.
+    # Audit exclusivity is maintained by the separately renewed contract lease.
+    await db.commit()
     result_state = await _run_graph(initial_state, progress)
-    return await _persist_audit_result(contract.id, audit_id, result_state, started, request_id, db)
+    return await _persist_audit_result(
+        contract.id, audit_id, result_state, started, request_id, db, lease_owner
+    )
 
 
 async def _authorize_audit_request(
@@ -297,8 +389,9 @@ async def run_contract_audit(
     """Run one authenticated audit and persist the report once."""
     request_id = getattr(request.state, "request_id", "unknown")
     contract, _user = await _authorize_audit_request(contract_id, request, db, auth=auth, require_user=False)
-    async with _audit_execution_guard(contract_id, db):
-        return await _execute_audit(contract, request_id, str(uuid.uuid4()), db)
+    audit_id = str(uuid.uuid4())
+    async with _audit_execution_guard(contract_id, db, audit_id) as lease_owner:
+        return await _execute_audit(contract, request_id, audit_id, db, lease_owner=lease_owner)
 
 
 @router.get("/{contract_id}/latest", response_model=AuditReportResponse)
@@ -334,25 +427,63 @@ async def stream_contract_audit(
     audit_id = str(uuid.uuid4())
 
     async def event_generator():
+        stream_started = time.perf_counter()
+        first_progress_logged = False
+        first_result_logged = False
+        last_emitted: tuple[str, int] | None = None
+        stream_outcome = "ok"
         queue: asyncio.Queue = asyncio.Queue()
 
         async def emit(event: dict):
+            nonlocal first_progress_logged, first_result_logged, last_emitted
+            event_key = (str(event.get("status", "")), int(event.get("progress", 0)))
+            if last_emitted == event_key:
+                return
+            last_emitted = event_key
+            if not first_progress_logged:
+                first_progress_logged = True
+                logger.info("audit_stream_first_progress_event", extra={
+                    "request_id": request_id, "audit_id": audit_id, "contract_id": contract_id,
+                    "stage": "sse_first_progress_event",
+                    "duration_ms": round((time.perf_counter() - stream_started) * 1000, 2),
+                })
+            if not first_result_logged and event_key[0] in ("EXTRACTOR", "VERIFIER"):
+                first_result_logged = True
+                logger.info("audit_stream_first_useful_result", extra={
+                    "request_id": request_id, "audit_id": audit_id, "contract_id": contract_id,
+                    "stage": "sse_first_useful_result",
+                    "duration_ms": round((time.perf_counter() - stream_started) * 1000, 2),
+                })
             queue.put_nowait(event)
 
         async def run():
+            nonlocal stream_outcome
             try:
-                async with _audit_execution_guard(contract_id, db):
-                    report = await _execute_audit(contract, request_id, audit_id, db, emit)
+                async with _audit_execution_guard(contract_id, db, audit_id) as lease_owner:
+                    report = await _execute_audit(
+                        contract, request_id, audit_id, db, emit, lease_owner=lease_owner
+                    )
+                serialized_report = AuditReportResponse.model_validate(report).model_dump(mode="json")
                 queue.put_nowait({
                     "status": report.status,
                     "progress": 100,
                     "message": "Audit report persisted.",
                     "audit_id": report.id,
                     "review_complete": report.review_complete,
+                    "report": serialized_report,
+                })
+                logger.info("audit_stream_report_persisted", extra={
+                    "request_id": request_id, "audit_id": audit_id, "contract_id": contract_id,
+                    "stage": "sse_final_report", "status_code": 200,
+                    "duration_ms": round((time.perf_counter() - stream_started) * 1000, 2),
                 })
             except asyncio.CancelledError:
                 raise
+            except HTTPException as exc:
+                stream_outcome = "error"
+                queue.put_nowait({"status": "FAILED", "message": exc.detail})
             except Exception as exc:
+                stream_outcome = "error"
                 logger.exception("streamed_audit_failed", extra={
                     "request_id": request_id, "audit_id": audit_id, "contract_id": contract_id,
                     "stage": "audit_execution", "exception_class": type(exc).__name__,
@@ -374,11 +505,23 @@ async def stream_contract_audit(
                     break
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             await task
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
+            stream_outcome = "disconnected"
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
             raise
+        finally:
+            if not task.done():
+                stream_outcome = "disconnected"
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            logger.info("audit_stream_finished", extra={
+                "request_id": request_id, "audit_id": audit_id, "contract_id": contract_id,
+                "stage": "sse_stream_duration", "outcome": stream_outcome,
+                "duration_ms": round((time.perf_counter() - stream_started) * 1000, 2),
+            })
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={
         "Cache-Control": "no-cache", "X-Accel-Buffering": "no",

@@ -76,6 +76,7 @@ export interface AuditProgressEvent {
   message?: string;
   audit_id?: string;
   review_complete?: boolean;
+  report?: AuditReport;
 }
 
 export interface Contract {
@@ -92,6 +93,7 @@ export interface Contract {
   expires_at?: string;
   user_id?: string;
   error_message?: string;
+  indexing_job_id?: string;
   created_at: string;
   chunks_count?: number;
 }

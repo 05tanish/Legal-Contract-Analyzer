@@ -8,13 +8,21 @@ interface FindingsListProps {
   onSelectCitation: (page: number, text: string) => void;
 }
 
-export const FindingsList: React.FC<FindingsListProps> = ({
+export const FindingsList: React.FC<FindingsListProps> = React.memo(({
   findings,
   onSelectCitation,
 }) => {
   const [filterSeverity, setFilterSeverity] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedId, setExpandedId] = useState<string | null>(findings[0]?.id || null);
+
+  const severityCounts = useMemo(() => {
+    const counts: Record<string, number> = { ALL: findings.length };
+    for (const f of findings) {
+      counts[f.severity] = (counts[f.severity] || 0) + 1;
+    }
+    return counts;
+  }, [findings]);
 
   const getSeverityBadge = (severity: RiskSeverity) => {
     switch (severity) {
@@ -70,7 +78,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
         {/* Severity Filter Tabs */}
         <div className="flex items-center space-x-1 text-xs overflow-x-auto pb-1 md:pb-0">
           {filterTabs.map((tab) => {
-            const count = tab.key === 'ALL' ? findings.length : findings.filter((f) => f.severity === tab.key).length;
+            const count = severityCounts[tab.key] || 0;
             const isActive = filterSeverity === tab.key;
             return (
               <button
@@ -260,4 +268,4 @@ export const FindingsList: React.FC<FindingsListProps> = ({
       </div>
     </div>
   );
-};
+});

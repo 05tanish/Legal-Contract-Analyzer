@@ -34,6 +34,7 @@ class ContractResponse(BaseModel):
     expires_at: Optional[datetime] = None
     user_id: Optional[str] = None
     error_message: Optional[str] = None
+    indexing_job_id: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

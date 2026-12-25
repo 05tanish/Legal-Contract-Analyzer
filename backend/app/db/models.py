@@ -46,12 +46,37 @@ class Contract(Base):
     cleanup_status = Column(String(30), default="NONE")        # NONE, PENDING, CLEANED, FAILED_QDRANT, FAILED_CLOUDINARY
     cleanup_retries = Column(Integer, default=0)
     error_message = Column(Text, nullable=True)
+    audit_lease_owner = Column(String(36), nullable=True, index=True)
+    audit_lease_expires_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     user = relationship("User", back_populates="contracts")
     chunks = relationship("ContractChunk", back_populates="contract", cascade="all, delete-orphan")
     audits = relationship("AuditReport", back_populates="contract", cascade="all, delete-orphan")
+    indexing_job = relationship("IndexingJob", back_populates="contract", uselist=False, cascade="all, delete-orphan")
+
+
+class IndexingJob(Base):
+    """Durable database-backed queue entry for contract indexing."""
+    __tablename__ = "indexing_jobs"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    contract_id = Column(String(36), ForeignKey("contracts.id", ondelete="CASCADE"),
+                         nullable=False, unique=True, index=True)
+    status = Column(String(24), nullable=False, default="PENDING", index=True)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    available_at = Column(DateTime, nullable=False, default=utc_now, index=True)
+    lease_owner = Column(String(128), nullable=True, index=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    request_id = Column(String(128), nullable=True)
+    last_error = Column(String(100), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utc_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+    completed_at = Column(DateTime, nullable=True)
+
+    contract = relationship("Contract", back_populates="indexing_job")
 
 class ContractChunk(Base):
     __tablename__ = "contract_chunks"

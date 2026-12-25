@@ -7,8 +7,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
 from starlette.responses import Response
 
 
@@ -55,6 +53,12 @@ REQUEST_DURATION = Histogram(
     ("method", "route"),
     buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
 )
+RESPONSE_FIRST_BODY_DURATION = Histogram(
+    "http_response_first_body_seconds",
+    "Time from request start until the first response body bytes are sent",
+    ("method", "route"),
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+)
 
 
 class JsonFormatter(logging.Formatter):
@@ -73,9 +77,10 @@ class JsonFormatter(logging.Formatter):
         for field in (
             "method", "route", "status_code", "duration_ms", "stage", "outcome",
             "audit_id", "contract_id", "model", "request_count", "item_count",
-            "provider", "token_count", "cost_usd",
+            "provider", "token_count", "input_tokens", "output_tokens", "prompt_chars",
+            "queue_wait_ms", "cost_usd",
             "failed_rules",
-            "exception_class", "safe_error_message", "retry_attempt",
+            "exception_class", "safe_error_message", "retry_attempt", "stream_completed",
         ):
             value = getattr(record, field, None)
             if value is not None:
@@ -99,32 +104,60 @@ def configure_logging(level: str = "INFO") -> None:
     access_logger.disabled = True
 
 
-class RequestObservabilityMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        request_id = request.headers.get("x-request-id", "")[:128] or str(uuid.uuid4())
-        request.state.request_id = request_id
+class RequestObservabilityMiddleware:
+    """Pure ASGI timing that includes all streamed response body sends."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request_id = next((value.decode("latin-1") for key, value in scope.get("headers", [])
+                           if key.lower() == b"x-request-id"), "")[:128] or str(uuid.uuid4())
+        state = scope.setdefault("state", {})
+        if state is None:
+            state = {}
+            scope["state"] = state
+        state["request_id"] = request_id
         started = time.perf_counter()
+        first_body_at = None
         status = 500
+        finished = False
+        method = scope.get("method", "UNKNOWN")
+
+        async def observed_send(message):
+            nonlocal first_body_at, status, finished
+            if message.get("type") == "http.response.start":
+                status = int(message.get("status", 500))
+                # Preserve an upstream value only when supplied deliberately.
+                headers = list(message.get("headers", []))
+                if not any(key.lower() == b"x-request-id" for key, _ in headers):
+                    headers.append((b"x-request-id", request_id.encode("latin-1")))
+                message["headers"] = headers
+            elif message.get("type") == "http.response.body":
+                if message.get("body") and first_body_at is None:
+                    first_body_at = time.perf_counter()
+                    route = getattr(scope.get("route"), "path", "unmatched")
+                    RESPONSE_FIRST_BODY_DURATION.labels(method, route).observe(first_body_at - started)
+                if not message.get("more_body", False):
+                    finished = True
+            await send(message)
+
         try:
-            response = await call_next(request)
-            status = response.status_code
-            response.headers["X-Request-ID"] = request_id
-            return response
+            await self.app(scope, receive, observed_send)
         finally:
             elapsed = time.perf_counter() - started
-            route = getattr(request.scope.get("route"), "path", "unmatched")
-            # Route templates prevent IDs and user data from becoming metric labels.
-            REQUESTS.labels(request.method, route, str(status)).inc()
-            REQUEST_DURATION.labels(request.method, route).observe(elapsed)
+            route = getattr(scope.get("route"), "path", "unmatched")
+            REQUESTS.labels(method, route, str(status)).inc()
+            REQUEST_DURATION.labels(method, route).observe(elapsed)
             logging.getLogger("http").info(
                 "request_completed",
-                extra={
-                    "request_id": request_id,
-                    "method": request.method,
-                    "route": route,
-                    "status_code": status,
-                    "duration_ms": round(elapsed * 1000, 2),
-                },
+                extra={"request_id": request_id, "method": method, "route": route,
+                       "status_code": status, "duration_ms": round(elapsed * 1000, 2),
+                       "stream_completed": finished},
             )
 
 

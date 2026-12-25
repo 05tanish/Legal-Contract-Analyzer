@@ -55,25 +55,13 @@ export const ContractUploader: React.FC<ContractUploaderProps> = ({
     if (!file) return;
     setIsUploading(true);
     setError(null);
-    setUploadStep('Reading and analyzing document pages...');
-
-    const stepTimer1 = setTimeout(() => {
-      setUploadStep('Checking clauses and detecting legal risks...');
-    }, 1200);
-
-    const stepTimer2 = setTimeout(() => {
-      setUploadStep('Saving document and preparing your summary...');
-    }, 2800);
+    setUploadStep('Uploading and saving the PDF...');
 
     try {
       const contract = await uploadContract(file);
-      clearTimeout(stepTimer1);
-      clearTimeout(stepTimer2);
       onUploadSuccess(contract);
       onClose();
     } catch (err: any) {
-      clearTimeout(stepTimer1);
-      clearTimeout(stepTimer2);
       setError(err.message || 'We were unable to process this document. Please ensure it is a valid, readable PDF file.');
     } finally {
       setIsUploading(false);

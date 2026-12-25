@@ -32,6 +32,15 @@ class ExtractedFinding(BaseModel):
     analysis_method: Literal["llm", "deterministic_trigger"] = "llm"
     legal_citations: List[LegalCitation] = Field(default_factory=list, description="Referenced Indian Acts or Precedents")
 
+
+class GroupedRuleFinding(BaseModel):
+    rule_id: str = Field(description="Exact rule_id from the input rules array")
+    finding: ExtractedFinding
+
+
+class GroupedExtractedFindings(BaseModel):
+    findings: List[GroupedRuleFinding] = Field(default_factory=list)
+
 class AuditAnalysisResult(BaseModel):
     executive_summary: str = Field(description="Overview of contract review and top risk exposures")
     overall_risk_score: float = Field(description="0 (Safe) to 100 (Extremely Risky)", ge=0.0, le=100.0)

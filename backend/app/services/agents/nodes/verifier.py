@@ -39,7 +39,10 @@ def _fuzzy_match(quote: str, page_text: str) -> tuple[float, str | None]:
 
 
 def _join_overlapping_chunks(parts: list[tuple[int, str]], *, merge_overlap: bool) -> str:
-    ordered = [content.split() for _, content in sorted(parts, key=lambda item: item[0])]
+    ordered = [
+        re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", content).split()
+        for _, content in sorted(parts, key=lambda item: item[0])
+    ]
     merged: list[str] = []
     for words in ordered:
         if not words:
@@ -74,14 +77,17 @@ async def verifier_node(state: ContractAuditState):
             page_text[page] = _join_overlapping_chunks(parent_page_parts[page], merge_overlap=False)
         else:
             page_text[page] = _join_overlapping_chunks(child_page_parts[page], merge_overlap=True)
-    normalized_pages = {page: _normalize_evidence(text) for page, text in page_text.items()}
+    sorted_pages = sorted(page_text)
+    normalized_pages = {page: _normalize_evidence(page_text[page]) for page in sorted_pages}
     raw_page_sources = {
-        page: [content for _, content in (parent_page_parts.get(page) or child_page_parts.get(page, []))]
-        for page in page_text
+        page: [content for _, content in sorted(parent_page_parts.get(page) or child_page_parts.get(page, []), key=lambda item: item[0])]
+        for page in sorted_pages
     }
-    fallback_source = _normalize_evidence(state.get("contract_text", ""))
-    all_source = _normalize_evidence(" ".join(page_text.values()) or fallback_source)
+    fallback_source = _normalize_evidence(state.get("contract_text", "")) if not normalized_pages else ""
+    all_source = " ".join(normalized_pages[p] for p in sorted_pages if normalized_pages[p]) or fallback_source
     verified_findings = []
+    document_matches: dict[str, tuple[bool, list[int]]] = {}
+    fuzzy_matches: dict[tuple[str, int], tuple[float, str | None]] = {}
 
     with profile_stage("citation_verification", state.get("request_id", "unknown"),
                        audit_id=state.get("audit_id", "unknown"), item_count=len(findings)):
@@ -99,36 +105,46 @@ async def verifier_node(state: ContractAuditState):
                 total_pages = 0
 
             method, status, matched, confidence = "none", "UNVERIFIED", None, 0.0
-            document_match = bool(normalized_quote and normalized_quote in all_source)
-            document_match_pages = [page for page, source in normalized_pages.items() if normalized_quote and normalized_quote in source]
             if not normalized_quote or "..." in normalized_quote or "…" in normalized_quote:
                 status, method = "INSUFFICIENT_EVIDENCE", "quote_incomplete_or_empty"
-            elif requested_page < 1 or (total_pages > 0 and requested_page > total_pages):
-                status, method = "INVALID_PAGE", "page_not_present_in_contract"
+                document_match, document_match_pages = False, []
             else:
-                source_page = normalized_pages.get(requested_page)
-                if source_page is not None and any(
-                    original_quote in source for source in raw_page_sources.get(requested_page, [])
-                ):
-                    status, method, matched, confidence = "VERIFIED_EXACT", "exact_page_substring", original_quote, 1.0
-                elif source_page is not None and normalized_quote in source_page:
-                    start = source_page.find(normalized_quote)
-                    status, method, matched, confidence = "VERIFIED_NORMALIZED", "normalized_page_substring", source_page[start:start + len(normalized_quote)], 0.98
-                elif source_page is None and document_match:
-                    # A document-wide match cannot establish the citation page.
-                    status, method, matched = "UNVERIFIED", "document_match_page_index_unavailable", normalized_quote
-                elif source_page is None:
-                    status, method = "UNVERIFIED", "source_page_text_unavailable"
-                elif source_page is not None:
-                    ratio, fuzzy = _fuzzy_match(normalized_quote, source_page)
-                    if fuzzy:
-                        status, method, matched, confidence = "VERIFIED_FUZZY", "bounded_sequence_match", fuzzy, round(ratio, 4)
-                    elif normalized_quote in all_source:
-                        status, method = "INVALID_PAGE", "quote_found_on_different_page"
-                    else:
-                        status, method = "UNVERIFIED", "complete_quote_not_found_on_page"
+                if normalized_quote not in document_matches:
+                    matching_pages = [
+                        page for page in sorted_pages
+                        if normalized_quote in normalized_pages[page]
+                    ]
+                    in_all = bool(matching_pages) or (normalized_quote in all_source)
+                    document_matches[normalized_quote] = (in_all, matching_pages)
+                document_match, document_match_pages = document_matches[normalized_quote]
+
+                if requested_page < 1 or (total_pages > 0 and requested_page > total_pages):
+                    status, method = "INVALID_PAGE", "page_not_present_in_contract"
                 else:
-                    status, method = "UNVERIFIED", "source_page_text_unavailable"
+                    source_page = normalized_pages.get(requested_page)
+                    if source_page is not None and any(
+                        original_quote in source for source in raw_page_sources.get(requested_page, [])
+                    ):
+                        status, method, matched, confidence = "VERIFIED_EXACT", "exact_page_substring", original_quote, 1.0
+                    elif source_page is not None and normalized_quote in source_page:
+                        start = source_page.find(normalized_quote)
+                        status, method, matched, confidence = "VERIFIED_NORMALIZED", "normalized_page_substring", source_page[start:start + len(normalized_quote)], 0.98
+                    elif source_page is None and document_match:
+                        # A document-wide match cannot establish the citation page.
+                        status, method, matched = "UNVERIFIED", "document_match_page_index_unavailable", normalized_quote
+                    elif source_page is None:
+                        status, method = "UNVERIFIED", "source_page_text_unavailable"
+                    else:
+                        fuzzy_key = (normalized_quote, requested_page)
+                        if fuzzy_key not in fuzzy_matches:
+                            fuzzy_matches[fuzzy_key] = _fuzzy_match(normalized_quote, source_page)
+                        ratio, fuzzy = fuzzy_matches[fuzzy_key]
+                        if fuzzy:
+                            status, method, matched, confidence = "VERIFIED_FUZZY", "bounded_sequence_match", fuzzy, round(ratio, 4)
+                        elif document_match:
+                            status, method = "INVALID_PAGE", "quote_found_on_different_page"
+                        else:
+                            status, method = "UNVERIFIED", "complete_quote_not_found_on_page"
 
             if not item.get("clause_category"):
                 item["clause_category"] = "General"

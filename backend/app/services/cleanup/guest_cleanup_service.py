@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
 
 from app.db.models import Contract
+from app.services.ingestion.indexing_jobs import cleanup_abandoned_temp_files
 from app.services.vector_store.qdrant_client import qdrant_service
 from app.services.storage.cloudinary_service import cloudinary_service
 
@@ -41,7 +42,10 @@ class GuestCleanupService:
                 Contract.expires_at.is_not(None),
                 Contract.expires_at <= now,
                 Contract.cleanup_status != "CLEANED",
-                Contract.cleanup_retries < self.MAX_RETRIES
+                Contract.cleanup_retries < self.MAX_RETRIES,
+                # Do not delete a source while a durable indexing worker may
+                # still write its stable Qdrant point IDs.
+                Contract.status.notin_(("UPLOADING", "PROCESSING", "INDEXING")),
             )
         )
         result = await db.execute(query)
@@ -58,6 +62,8 @@ class GuestCleanupService:
 
         if not expired_contracts:
             logger.debug("Guest cleanup job: no expired contracts found.")
+            removed_orphans = await cleanup_abandoned_temp_files(db)
+            report["abandoned_temp_files_removed"] = removed_orphans
             report["duration_ms"] = round((time.time() - start_time) * 1000, 2)
             return report
 
@@ -128,6 +134,8 @@ class GuestCleanupService:
                     f"(status={contract.cleanup_status}, retries={contract.cleanup_retries})"
                 )
 
+        removed_orphans = await cleanup_abandoned_temp_files(db)
+        report["abandoned_temp_files_removed"] = removed_orphans
         report["duration_ms"] = round((time.time() - start_time) * 1000, 2)
         logger.info(f"Guest cleanup job completed in {report['duration_ms']}ms. Purged: {report['successfully_cleaned']}, Failed: {report['failed_count']}.")
         return report
