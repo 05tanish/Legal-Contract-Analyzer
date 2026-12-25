@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Navbar } from './components/layout/Navbar';
 import { HomePage } from './components/home/HomePage';
 import { HistoryPage } from './components/history/HistoryPage';
@@ -11,6 +11,7 @@ import { ContractUploader } from './components/upload/ContractUploader';
 import { AuthModal } from './components/auth/AuthModal';
 import {
   fetchContracts,
+  fetchContract,
   runAudit,
   fetchLatestAudit,
   reindexContract,
@@ -62,6 +63,7 @@ export function App() {
   const [detectedClauses, setDetectedClauses] = useState<DetectedClause[]>([]);
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditProgress, setAuditProgress] = useState<AuditProgressEvent | null>(null);
+  const auditAbortRef = useRef<AbortController | null>(null);
   const [isDetectingClauses, setIsDetectingClauses] = useState(false);
   const [isReindexing, setIsReindexing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -113,15 +115,53 @@ export function App() {
     }
   }, [selectedContract]);
 
-  // Initialize session and contracts on mount
+  // Upload now returns after durable job creation. Poll only while indexing is
+  // active, then stop at a terminal status and refresh clauses once READY.
   useEffect(() => {
+    if (!selectedContract || !['UPLOADING', 'PROCESSING', 'INDEXING'].includes(selectedContract.status)) return;
+    const contractId = selectedContract.id;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const refreshed = await fetchContract(contractId);
+        if (stopped) return;
+        setSelectedContract((current) => current?.id === contractId ? refreshed : current);
+        setContracts((current) => current.map((item) => item.id === contractId ? refreshed : item));
+        setStoredActiveContract(refreshed);
+        if (refreshed.status === 'READY') {
+          void loadDetectedClauses(contractId);
+          return;
+        }
+        if (refreshed.status === 'FAILED') {
+          setError(refreshed.error_message || 'Indexing failed. Retry indexing before running an audit.');
+          return;
+        }
+      } catch {
+        // Keep trying through transient API errors; the database job remains durable.
+      }
+      if (!stopped) timer = setTimeout(poll, 2500);
+    };
+    timer = setTimeout(poll, 1500);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [selectedContract?.id, selectedContract?.status]);
+
+  // Initialize session and contracts on mount (skip duplicate load when signed in; loadSession -> loadContracts handles it)
+  useEffect(() => {
+    const token = getAuthToken();
     loadSession();
-    // If a contract was already active, immediately load its audit and clauses without waiting
     const initialContract = getStoredActiveContract();
-    if (initialContract) {
+    if (!token && initialContract && initialContract.status === 'READY') {
       loadAudit(initialContract.id);
       loadDetectedClauses(initialContract.id);
     }
+    return () => {
+      auditAbortRef.current?.abort();
+      auditAbortRef.current = null;
+    };
   }, []);
 
   const loadSession = async () => {
@@ -160,8 +200,13 @@ export function App() {
         const target = activeMatch || selectedContract || data[0];
         setSelectedContract(target);
         setStoredActiveContract(target);
-        loadAudit(target.id);
-        loadDetectedClauses(target.id);
+        if (target.status === 'READY') {
+          loadAudit(target.id);
+          loadDetectedClauses(target.id);
+        } else {
+          setAuditReport(null);
+          setDetectedClauses([]);
+        }
       }
     } catch (err: any) {
       console.error('Failed to load contracts:', err);
@@ -196,18 +241,45 @@ export function App() {
   };
 
   const handleSelectContract = (contract: Contract) => {
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
     setSelectedContract(contract);
     setStoredActiveContract(contract);
     setActiveCitationPage(null);
     setActiveCitationSnippet(null);
     setError(null);
+    setAuditProgress(null);
+    setAuditReport(null);
+    setDetectedClauses([]);
     setCurrentView('workspace');
-    loadAudit(contract.id);
-    loadDetectedClauses(contract.id);
+    if (contract.status === 'READY') {
+      loadAudit(contract.id);
+      loadDetectedClauses(contract.id);
+    }
   };
+
+  const handleAuditProgress = useCallback((event: AuditProgressEvent) => {
+    setAuditProgress((prev) => {
+      if (
+        prev &&
+        prev.status === event.status &&
+        prev.progress === event.progress &&
+        prev.message === event.message
+      ) {
+        return prev;
+      }
+      return event;
+    });
+  }, []);
 
   const handleTriggerAudit = async () => {
     if (!selectedContract) return;
+    if (selectedContract.status !== 'READY') {
+      setError(selectedContract.status === 'FAILED'
+        ? 'Indexing failed. Retry indexing before running an audit.'
+        : 'This contract is still being indexed. The audit will be available when indexing is complete.');
+      return;
+    }
 
     // Enforce authentication for full multi-agent audit
     if (!currentUser) {
@@ -216,20 +288,27 @@ export function App() {
       return;
     }
 
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
     setIsAuditing(true);
     setAuditProgress({ status: 'STARTING', progress: 0, message: 'Starting audit workflow.' });
     setError(null);
     try {
-      const report = await runAudit(selectedContract.id, setAuditProgress);
+      const report = await runAudit(selectedContract.id, handleAuditProgress, controller.signal);
       setAuditReport(report);
       showToast('Comprehensive legal review completed.');
       setActiveTab('overview');
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       if (err.code === 'AUTH_REQUIRED') {
         setIsAuthOpen(true);
       }
       setError(err.message || 'Unable to review this contract right now. Please try again.');
     } finally {
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+      }
       setIsAuditing(false);
       setAuditProgress(null);
     }
@@ -283,10 +362,24 @@ export function App() {
       showToast('Document refreshed and re-indexed.');
       await loadDetectedClauses(updated.id);
       if (currentUser) {
-        const report = await runAudit(selectedContract.id);
-        setAuditReport(report);
+        auditAbortRef.current?.abort();
+        const controller = new AbortController();
+        auditAbortRef.current = controller;
+        setIsAuditing(true);
+        setAuditProgress({ status: 'STARTING', progress: 0, message: 'Starting audit workflow.' });
+        try {
+          const report = await runAudit(selectedContract.id, handleAuditProgress, controller.signal);
+          setAuditReport(report);
+        } finally {
+          if (auditAbortRef.current === controller) {
+            auditAbortRef.current = null;
+          }
+          setIsAuditing(false);
+          setAuditProgress(null);
+        }
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       setError(err.message || 'Unable to refresh this document right now.');
     } finally {
       setIsReindexing(false);
@@ -300,14 +393,12 @@ export function App() {
     }
   };
 
-  const handleSelectCitation = (page: number, text: string) => {
+  const handleSelectCitation = useCallback((page: number, text: string) => {
     setActiveCitationPage(page);
     setActiveCitationSnippet(text);
-    if (workspaceMode === 'analysis') {
-      setWorkspaceMode('split');
-    }
+    setWorkspaceMode((prev) => (prev === 'analysis' ? 'split' : prev));
     showToast(`Navigated to Page ${page}`);
-  };
+  }, []);
 
   const handleToggleChat = () => {
     if (!currentUser) {
@@ -510,13 +601,15 @@ export function App() {
                   {/* Full Legal Review Action (Auth Only) */}
                   <button
                     onClick={handleTriggerAudit}
-                    disabled={isAuditing}
+                    disabled={isAuditing || selectedContract.status !== 'READY'}
                     className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 text-white dark:text-neutral-950 px-3 py-1 rounded-md text-xs font-semibold transition flex items-center space-x-1.5 shadow-xs"
                     title={currentUser ? 'Run full multi-agent audit' : 'Sign in to run full audit'}
                   >
                     {!currentUser && <Lock className="w-3 h-3 mr-0.5 text-neutral-400 dark:text-neutral-600" />}
                     <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
-                    <span>{isAuditing ? 'Reviewing...' : auditReport ? 'Re-review' : 'Start Review'}</span>
+                    <span>{isAuditing ? 'Reviewing...' : selectedContract.status !== 'READY' ?
+                      selectedContract.status === 'FAILED' ? 'Indexing Failed' : 'Indexing...' :
+                      auditReport ? 'Re-review' : 'Start Review'}</span>
                   </button>
                   {isAuditing && auditProgress && (
                     <span role="status" aria-live="polite" className="max-w-48 text-[11px] text-neutral-600 dark:text-neutral-300">
@@ -752,12 +845,14 @@ export function App() {
 
                               <button
                                 onClick={handleTriggerAudit}
-                                disabled={isAuditing}
+                                disabled={isAuditing || selectedContract.status !== 'READY'}
                                 className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 disabled:opacity-40 text-white dark:text-neutral-950 px-5 py-2.5 rounded-md text-xs font-semibold shadow-xs transition flex items-center space-x-2"
                               >
                                 {!currentUser && <Lock className="w-3.5 h-3.5 text-neutral-400 dark:text-neutral-600" />}
                                 <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
-                                <span>{isAuditing ? 'Reviewing...' : 'Start Full Legal Audit'}</span>
+                                <span>{isAuditing ? 'Reviewing...' : selectedContract.status !== 'READY' ?
+                                  selectedContract.status === 'FAILED' ? 'Indexing Failed' : 'Indexing...' :
+                                  'Start Full Legal Audit'}</span>
                               </button>
                             </div>
                           </div>
@@ -790,6 +885,7 @@ export function App() {
                             </p>
                             <button
                               onClick={handleTriggerAudit}
+                              disabled={selectedContract.status !== 'READY'}
                               className="bg-neutral-950 dark:bg-white hover:bg-neutral-800 dark:hover:bg-neutral-200 text-white dark:text-neutral-950 px-4 py-2 rounded-md font-semibold text-xs transition inline-flex items-center space-x-1.5"
                             >
                               {!currentUser && <Lock className="w-3 h-3 text-neutral-400 dark:text-neutral-600" />}

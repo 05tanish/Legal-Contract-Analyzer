@@ -58,7 +58,20 @@ class Settings(BaseSettings):
     EXTRACTION_MAX_CONCURRENCY: int = 3
     EXTRACTION_TIMEOUT_SECONDS: float = 45.0
     EXTRACTION_MAX_RETRIES: int = 2
+    EXTRACTION_CONTEXT_WINDOW_CHARS: int = 240
+    EXTRACTION_MAX_EXCERPTS_PER_RULE: int = 4
+    EXTRACTION_GROUP_SIZE: int = 2
     RETRIEVAL_MAX_CONCURRENCY: int = 4
+
+    # Database-backed indexing worker leases. Multiple worker processes can
+    # safely share the same PostgreSQL database without Redis/Celery delivery.
+    INDEXING_JOB_LEASE_SECONDS: int = 180
+    INDEXING_WORKER_POLL_SECONDS: float = 2.0
+    INDEXING_ORPHAN_RECOVERY_SECONDS: int = 300
+    INDEXING_SHARED_UPLOADS: bool = False
+
+    # Audits use a committed DB lease, renewed separately from graph queries.
+    AUDIT_LEASE_SECONDS: int = 180
 
     # Langfuse Observability
     LANGFUSE_PUBLIC_KEY: str = ""

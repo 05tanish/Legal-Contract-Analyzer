@@ -1,5 +1,8 @@
 import pytest
 import json
+import asyncio
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app.core.config import settings
@@ -7,6 +10,7 @@ from app.schemas.audit import ExtractedFinding
 from app.services.agents.nodes import extractor as extractor_module
 from app.services.agents.nodes.redline import redline_node
 from app.services.agents.nodes.verifier import verifier_node
+from app.core.observability import RequestObservabilityMiddleware
 
 
 @pytest.mark.asyncio
@@ -72,3 +76,29 @@ async def test_unverified_high_risk_finding_is_retained_as_potential_risk():
     assert risk["potential_risk_count"] == 1
     assert risk["risk_level"] == "LOW"
     assert risk["review_complete"] is False
+
+
+@pytest.mark.asyncio
+async def test_asgi_request_timing_includes_stream_body_lifetime(caplog):
+    async def stream_app(_scope, _receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"data: start\\n\\n", "more_body": True})
+        await asyncio.sleep(0.03)
+        await send({"type": "http.response.body", "body": b"data: end\\n\\n", "more_body": False})
+
+    sent = []
+
+    async def collect(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "method": "GET", "headers": [],
+        "route": SimpleNamespace(path="/audit/{contract_id}/stream"), "state": {},
+    }
+    caplog.set_level(logging.INFO, logger="http")
+    await RequestObservabilityMiddleware(stream_app)(scope, lambda: None, collect)
+
+    record = next(record for record in caplog.records if record.name == "http" and record.msg == "request_completed")
+    assert record.duration_ms >= 25
+    assert record.stream_completed is True
+    assert any(key == b"x-request-id" for key, _ in sent[0]["headers"])
