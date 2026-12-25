@@ -28,6 +28,12 @@ def _is_retryable(exc: Exception) -> bool:
     }
 
 class QdrantService:
+    @staticmethod
+    def _timeout_seconds() -> int:
+        # qdrant-client's OpenAPI REST client casts str(timeout) with int(params["timeout"]),
+        # so passing a float like 10.0 raises ValueError("invalid literal for int(): '10.0'").
+        return max(1, int(round(float(settings.QDRANT_OPERATION_TIMEOUT_SECONDS))))
+
     def __init__(self):
         self.contract_collection = settings.QDRANT_COLLECTION_NAME
         self.legal_collection = settings.QDRANT_LEGAL_COLLECTION_NAME
@@ -50,10 +56,10 @@ class QdrantService:
             if settings.QDRANT_API_KEY:
                 self.client = QdrantClient(
                     url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY,
-                    timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                    timeout=self._timeout_seconds(),
                 )
             else:
-                self.client = QdrantClient(url=settings.QDRANT_URL, timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS)
+                self.client = QdrantClient(url=settings.QDRANT_URL, timeout=self._timeout_seconds())
             self.client.get_collections()
             self._ensure_collections_exist()
             logger.info("qdrant_connected", extra={"provider": "qdrant", "contract_id": "startup"})
@@ -145,7 +151,7 @@ class QdrantService:
         marker_id = self._fingerprint_point_id(collection_name)
         marker = self.client.retrieve(
             collection_name=collection_name, ids=[marker_id], with_payload=True, with_vectors=False,
-            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            timeout=self._timeout_seconds(),
         )
         if marker:
             payload = marker[0].payload or {}
@@ -160,7 +166,7 @@ class QdrantService:
 
         count = self.client.count(
             collection_name=collection_name, exact=True,
-            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            timeout=self._timeout_seconds(),
         ).count
         acknowledged = settings.QDRANT_EXPECTED_EMBEDDING_FINGERPRINT
         if count and acknowledged != expected:
@@ -181,11 +187,11 @@ class QdrantService:
                          "embedding_space": space},
             )],
             wait=True,
-            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            timeout=self._timeout_seconds(),
         )
         confirmed = self.client.retrieve(
             collection_name=collection_name, ids=[marker_id], with_payload=True, with_vectors=False,
-            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            timeout=self._timeout_seconds(),
         )
         if not confirmed or (confirmed[0].payload or {}).get("embedding_fingerprint") != expected:
             raise RuntimeError(f"Could not persist embedding fingerprint for Qdrant collection '{collection_name}'")
@@ -269,7 +275,7 @@ class QdrantService:
                         collection_name=self.contract_collection,
                         points=batch,
                         wait=True,
-                        timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                        timeout=self._timeout_seconds(),
                     )
                     status = getattr(result, "status", None)
                     if status is not None and str(status).lower().split(".")[-1] != "completed":
@@ -279,7 +285,7 @@ class QdrantService:
                         ids=batch_ids,
                         with_payload=False,
                         with_vectors=False,
-                        timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                        timeout=self._timeout_seconds(),
                     )
                     retrieved_ids = {str(point.id) for point in retrieved}
                     if retrieved_ids != set(batch_ids):
@@ -354,7 +360,7 @@ class QdrantService:
                 offset=offset,
                 with_payload=False,
                 with_vectors=False,
-                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                timeout=self._timeout_seconds(),
             )
             stale_ids.extend(str(point.id) for point in page if str(point.id) not in keep_ids)
             if offset is None:
@@ -366,7 +372,7 @@ class QdrantService:
                 collection_name=self.contract_collection,
                 points_selector=qmodels.PointIdsList(points=batch),
                 wait=True,
-                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                timeout=self._timeout_seconds(),
             )
         if stale_ids:
             remaining = self.client.retrieve(
@@ -374,7 +380,7 @@ class QdrantService:
                 ids=stale_ids,
                 with_payload=False,
                 with_vectors=False,
-                timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+                timeout=self._timeout_seconds(),
             )
             if remaining:
                 raise QdrantIndexingError("Qdrant stale point reconciliation could not be verified")
@@ -466,7 +472,7 @@ class QdrantService:
         responses = batch_query(
             collection_name=self.contract_collection,
             requests=requests,
-            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+            timeout=self._timeout_seconds(),
         )
         if len(responses) != len(query_vectors):
             raise QdrantIndexingError(

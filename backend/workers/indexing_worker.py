@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import socket
 import uuid
 
@@ -119,33 +120,66 @@ async def run_worker() -> None:
         raise RuntimeError("Production indexing worker requires the same shared PostgreSQL DATABASE_URL as the API")
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4()}"
     logger.info("indexing_worker_started", extra={"stage": "worker_start"})
-    while True:
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    stop_requested = asyncio.Event()
+
+    def _on_shutdown_signal(sig_name: str) -> None:
+        if stop_requested.is_set():
+            return
+        logger.info("indexing_worker_shutdown_signal", extra={
+            "stage": "worker_shutdown", "safe_error_message": f"Received {sig_name}",
+        })
+        stop_requested.set()
+        if main_task and not main_task.done():
+            main_task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            async with AsyncSessionLocal() as db:
-                recovered = await recover_orphaned_uploads(
-                    db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
-                )
-                if recovered:
-                    logger.warning("orphaned_contracts_requeued", extra={
-                        "stage": "orphan_recovery", "item_count": recovered,
-                    })
-                removed_files = await cleanup_abandoned_temp_files(
-                    db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
-                )
-                if removed_files:
-                    logger.info("abandoned_temp_files_cleaned", extra={
-                        "stage": "temp_file_cleanup", "item_count": removed_files,
-                    })
-            processed = await process_next_indexing_job(worker_id)
-            if not processed:
-                await asyncio.sleep(max(0.25, settings.INDEXING_WORKER_POLL_SECONDS))
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("indexing_worker_iteration_failed", extra={
-                "stage": "worker_loop", "exception_class": type(exc).__name__,
-            })
-            await asyncio.sleep(max(1.0, settings.INDEXING_WORKER_POLL_SECONDS))
+            loop.add_signal_handler(sig, _on_shutdown_signal, sig.name)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    try:
+        while not stop_requested.is_set():
+            try:
+                async with AsyncSessionLocal() as db:
+                    recovered = await recover_orphaned_uploads(
+                        db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
+                    )
+                    if recovered:
+                        logger.warning("orphaned_contracts_requeued", extra={
+                            "stage": "orphan_recovery", "item_count": recovered,
+                        })
+                    removed_files = await cleanup_abandoned_temp_files(
+                        db, older_than_seconds=settings.INDEXING_ORPHAN_RECOVERY_SECONDS
+                    )
+                    if removed_files:
+                        logger.info("abandoned_temp_files_cleaned", extra={
+                            "stage": "temp_file_cleanup", "item_count": removed_files,
+                        })
+                processed = await process_next_indexing_job(worker_id)
+                if not processed:
+                    await asyncio.sleep(max(0.25, settings.INDEXING_WORKER_POLL_SECONDS))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("indexing_worker_iteration_failed", extra={
+                    "stage": "worker_loop", "exception_class": type(exc).__name__,
+                })
+                await asyncio.sleep(max(1.0, settings.INDEXING_WORKER_POLL_SECONDS))
+    except asyncio.CancelledError:
+        logger.info("indexing_worker_stopped", extra={"stage": "worker_shutdown"})
+    finally:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        try:
+            await db_session.engine.dispose()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
