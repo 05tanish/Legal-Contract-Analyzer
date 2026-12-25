@@ -55,6 +55,8 @@ class FindingResponse(BaseModel):
     matched_source_evidence: Optional[str] = None
     verification_confidence: float = 0.0
     analysis_method: str = "llm"
+    document_match_found: bool = False
+    document_match_pages: List[int] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 

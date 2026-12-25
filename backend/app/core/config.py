@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     QDRANT_COLLECTION_NAME: str = "legal_contracts"
     QDRANT_LEGAL_COLLECTION_NAME: str = "indian_legal_corpus"
     QDRANT_ALLOW_IN_MEMORY_FALLBACK: bool = False
+    # For legacy non-empty collections, set this to the computed fingerprint
+    # only after confirming their vectors were produced by the same space.
+    QDRANT_EXPECTED_EMBEDDING_FINGERPRINT: str = ""
     QDRANT_OPERATION_TIMEOUT_SECONDS: float = 10.0
     QDRANT_UPSERT_BATCH_SIZE: int = 100
     QDRANT_MAX_RETRIES: int = 2
@@ -36,12 +39,15 @@ class Settings(BaseSettings):
 
     # LLM Settings
     OPENAI_API_KEY: str = ""
-    ANTHROPIC_API_KEY: str = ""
     GROQ_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
     DEFAULT_FAST_LLM: str = "gpt-4o-mini"
     DEFAULT_REASONING_LLM: str = "qwen/qwen3.8-27b"  # Active model on Groq account
     DEFAULT_EMBEDDING_MODEL: str = "text-embedding-3-large"
+    EMBEDDING_PROVIDER: str = "auto"  # auto, openai, sentence-transformers, or explicit bm25-only
+    EMBEDDING_MODEL_VERSION: str = ""
+    SENTENCE_TRANSFORMER_MODEL: str = "all-MiniLM-L6-v2"
+    EMBEDDING_BATCH_SIZE: int = 64
     # Sentence Transformers (all-MiniLM-L6-v2) produces 384-dim vectors.
     EMBEDDING_DIMENSIONS: int = 384
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0

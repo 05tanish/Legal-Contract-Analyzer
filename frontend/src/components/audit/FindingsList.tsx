@@ -177,6 +177,7 @@ export const FindingsList: React.FC<FindingsListProps> = ({
                         {item.analysis_method === 'deterministic_trigger' ? 'Citation evidence' : 'Evidence status'}: {item.verification_status ?? (item.is_verified ? 'VERIFIED' : 'UNVERIFIED')}
                         {item.verification_method ? ` · ${item.verification_method}` : ''}
                         {item.analysis_method === 'deterministic_trigger' ? ' · Rule analysis remains unreviewed' : ''}
+                        {item.document_match_found && !item.is_verified ? ` · Quote appears on document page(s): ${item.document_match_pages?.join(', ') || 'page unavailable'}` : ''}
                       </p>
                       {item.matched_source_evidence && item.verification_status === 'VERIFIED_FUZZY' && (
                         <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">Similar source text: {item.matched_source_evidence}</p>

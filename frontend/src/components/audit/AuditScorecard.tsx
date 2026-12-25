@@ -89,12 +89,12 @@ export const AuditScorecard: React.FC<AuditScorecardProps> = ({ audit, onReindex
           </p>
           <div className="mt-3 flex items-center space-x-2">
               <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 shadow-xs font-mono">
-              Confirmed Risk Score: {audit.overall_risk_score} / 100
+              {reviewIncomplete ? 'Recorded Score (Incomplete Review)' : 'Confirmed Risk Score'}: {audit.overall_risk_score} / 100
             </span>
           </div>
           {reviewIncomplete && (
             <div role="alert" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-left text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-              Review incomplete: {audit.coverage?.failed_rules ?? 0} rule(s) failed and {audit.coverage?.unreviewed_rules ?? 0} rule(s) had insufficient coverage. The confirmed score is not a safety assessment.
+              Review incomplete: {audit.coverage?.failed_rules ?? 0} rule(s) failed, {audit.coverage?.unreviewed_rules ?? 0} rule(s) lacked coverage, and {audit.potential_risk_count ?? 0} finding(s) remain unverified. The confirmed score is not a safety assessment.
             </div>
           )}
           {audit.coverage?.rule_outcomes?.some((rule) => rule.status !== 'EXTRACTED') && (

@@ -10,7 +10,7 @@ from app.api.v1 import contracts as contracts_api
 from app.api.v1 import audit as audit_api
 from app.db.models import Contract
 from app.services.embedding import embedder
-from app.services.embedding.embedder import EmbeddingProviderError
+from app.services.embedding.embedder import EmbeddingProviderError, embedding_space_fingerprint
 from app.services.ingestion.chunker import HierarchicalChunker
 from app.services.vector_store import qdrant_client
 from app.services.vector_store.qdrant_client import QdrantIndexingError, QdrantService
@@ -22,7 +22,18 @@ def _qdrant_service(fake_client):
     service.contract_collection = "contracts_test"
     service.legal_collection = "legal_test"
     service._production = False
+    fingerprint = embedding_space_fingerprint()
+    service._embedding_fingerprints = {"contracts_test": fingerprint, "legal_test": fingerprint}
     return service
+
+
+def _configure_openai_embedding(monkeypatch):
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "EMBEDDING_MODEL_VERSION", "test-model-v1")
+    monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
+    monkeypatch.setattr(embedder.embedding_service, "active_model", None)
+    monkeypatch.setattr(embedder.embedding_service, "active_fingerprint", None)
 
 
 def _point(point_id, contract_id="contract-1", vector=None):
@@ -165,6 +176,7 @@ def test_production_qdrant_connection_failure_never_uses_memory(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_openai_embedding_response_is_sorted_and_dimension_checked(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
     monkeypatch.setattr(settings, "DEFAULT_EMBEDDING_MODEL", "test-model")
     monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
@@ -182,6 +194,7 @@ async def test_openai_embedding_response_is_sorted_and_dimension_checked(monkeyp
 
 @pytest.mark.asyncio
 async def test_embedding_timeout_retries_with_bound_and_then_succeeds(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
     monkeypatch.setattr(settings, "EMBEDDING_MAX_RETRIES", 1)
     monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
@@ -200,6 +213,7 @@ async def test_embedding_timeout_retries_with_bound_and_then_succeeds(monkeypatc
 
 @pytest.mark.asyncio
 async def test_embedding_rate_limit_retries_then_succeeds(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
     monkeypatch.setattr(settings, "EMBEDDING_MAX_RETRIES", 1)
     monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
@@ -219,6 +233,7 @@ async def test_embedding_rate_limit_retries_then_succeeds(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_embedding_auth_failure_is_not_retried_or_fallbacked(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
     monkeypatch.setattr(settings, "EMBEDDING_MAX_RETRIES", 3)
     monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
@@ -236,6 +251,7 @@ async def test_embedding_auth_failure_is_not_retried_or_fallbacked(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("data", [[], [SimpleNamespace(index=0, embedding=[1.0])]])
 async def test_embedding_empty_and_wrong_dimension_batches_are_rejected(monkeypatch, data):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
     monkeypatch.setattr(embedder.embedding_service, "active_provider", None)
     monkeypatch.setattr(embedder.embedding_service, "active_model", None)
@@ -261,7 +277,9 @@ def _fake_db_for_indexing(contract, existing_rows=None):
 
 @pytest.mark.asyncio
 async def test_index_contract_marks_ready_only_after_verified_qdrant_and_db(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
+    monkeypatch.setattr(contracts_api.qdrant_service, "assert_embedding_fingerprint", lambda *_args: None)
     contract = Contract(
         id="contract-1", filename="sample.pdf", file_path="/tmp/sample.pdf",
         file_hash="a" * 64, file_size_bytes=10, total_pages=1, status="PROCESSING",
@@ -290,7 +308,9 @@ async def test_index_contract_marks_ready_only_after_verified_qdrant_and_db(monk
 
 @pytest.mark.asyncio
 async def test_db_failure_after_qdrant_keeps_index_recoverable_and_marks_failed(monkeypatch):
+    _configure_openai_embedding(monkeypatch)
     monkeypatch.setattr(settings, "EMBEDDING_DIMENSIONS", 2)
+    monkeypatch.setattr(contracts_api.qdrant_service, "assert_embedding_fingerprint", lambda *_args: None)
     contract = Contract(
         id="contract-1", filename="sample.pdf", file_path="/tmp/sample.pdf",
         file_hash="a" * 64, file_size_bytes=10, total_pages=1, status="PROCESSING",

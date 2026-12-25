@@ -26,7 +26,7 @@ import {
   setStoredActiveContract,
   removeStoredUser
 } from './lib/api';
-import { Contract, AuditReport, User, DetectedClause } from './types';
+import { Contract, AuditReport, User, DetectedClause, AuditProgressEvent } from './types';
 import {
   FileText,
   AlertCircle,
@@ -61,6 +61,7 @@ export function App() {
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
   const [detectedClauses, setDetectedClauses] = useState<DetectedClause[]>([]);
   const [isAuditing, setIsAuditing] = useState(false);
+  const [auditProgress, setAuditProgress] = useState<AuditProgressEvent | null>(null);
   const [isDetectingClauses, setIsDetectingClauses] = useState(false);
   const [isReindexing, setIsReindexing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -216,9 +217,10 @@ export function App() {
     }
 
     setIsAuditing(true);
+    setAuditProgress({ status: 'STARTING', progress: 0, message: 'Starting audit workflow.' });
     setError(null);
     try {
-      const report = await runAudit(selectedContract.id);
+      const report = await runAudit(selectedContract.id, setAuditProgress);
       setAuditReport(report);
       showToast('Comprehensive legal review completed.');
       setActiveTab('overview');
@@ -229,6 +231,7 @@ export function App() {
       setError(err.message || 'Unable to review this contract right now. Please try again.');
     } finally {
       setIsAuditing(false);
+      setAuditProgress(null);
     }
   };
 
@@ -515,6 +518,11 @@ export function App() {
                     <RefreshCw className={`w-3.5 h-3.5 ${isAuditing ? 'animate-spin' : ''}`} />
                     <span>{isAuditing ? 'Reviewing...' : auditReport ? 'Re-review' : 'Start Review'}</span>
                   </button>
+                  {isAuditing && auditProgress && (
+                    <span role="status" aria-live="polite" className="max-w-48 text-[11px] text-neutral-600 dark:text-neutral-300">
+                      {auditProgress.progress ?? 0}% · {auditProgress.message ?? auditProgress.status}
+                    </span>
+                  )}
 
                   {/* Delete Contract Action */}
                   <button

@@ -123,6 +123,8 @@ class RiskFinding(Base):
     matched_source_evidence = Column(Text, nullable=True)
     verification_confidence = Column(Float, default=0.0)
     analysis_method = Column(String(32), default="llm")
+    document_match_found = Column(Boolean, default=False)
+    document_match_pages = Column(JSON, default=list)
 
     audit = relationship("AuditReport", back_populates="findings")
 

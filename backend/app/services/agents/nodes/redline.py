@@ -43,7 +43,11 @@ def _calculate_risk(state):
     coverage = state.get("audit_coverage", {})
     rule_outcomes = state.get("extraction_rule_outcomes", [])
     failed_rules = state.get("failed_extraction_rules", [])
-    incomplete = not coverage.get("complete", False)
+    incomplete = not coverage.get("complete", False) or any(
+        finding.get("is_verified") is not True
+        and str(finding.get("severity", "LOW")).upper() != "ACCEPTABLE"
+        for finding in findings
+    )
     if not coverage and rule_outcomes:
         incomplete = any(outcome.get("status") not in ("EXTRACTED", "NO_RELEVANT_EVIDENCE")
                          for outcome in rule_outcomes)
@@ -68,11 +72,17 @@ def _calculate_risk(state):
     elif potential:
         parts.append("Unverified potential findings require review before relying on this score.")
 
+    final_coverage = dict(coverage)
+    final_coverage["rules_complete"] = coverage.get("complete", False)
+    final_coverage["complete"] = not incomplete
+    final_coverage["unverified_findings"] = len(potential)
+
     return {
         "overall_risk_score": confirmed_score,
         "potential_risk_score": potential_score,
         "potential_risk_count": len(potential),
         "risk_level": level,
         "review_complete": not incomplete,
+        "audit_coverage": final_coverage,
         "executive_summary": "\n".join(parts),
     }

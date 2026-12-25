@@ -3,7 +3,7 @@ from rank_bm25 import BM25Okapi
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from app.services.vector_store.qdrant_client import qdrant_service
-from app.services.embedding.embedder import embedding_service
+from app.services.embedding.embedder import EmbeddingProviderUnavailable, embedding_service
 from app.db.models import LegalStatute, LegalSection, CourtJudgment
 from app.schemas.audit import LegalCitation
 import logging
@@ -26,12 +26,17 @@ class LegalSearchEngine:
         document_type: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         # 1. Dense Semantic Search in Qdrant
-        query_vector = await embedding_service.get_embedding(query)
-        dense_hits = qdrant_service.search_legal_corpus(
-            query_vector=query_vector,
-            document_type=document_type,
-            limit=20
-        )
+        dense_hits = []
+        try:
+            qdrant_service.assert_embedding_fingerprint(qdrant_service.legal_collection)
+            query_vector = await embedding_service.get_embedding(query)
+            dense_hits = qdrant_service.search_legal_corpus(
+                query_vector=query_vector,
+                document_type=document_type,
+                limit=20
+            )
+        except EmbeddingProviderUnavailable:
+            logger.info("legal_dense_search_disabled_bm25_only")
 
         # 2. Sparse / Alphanumeric Search in PostgreSQL
         # Extract potential section numbers or key phrases

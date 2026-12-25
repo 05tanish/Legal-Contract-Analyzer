@@ -8,6 +8,9 @@ import random
 import time
 
 import os
+import uuid
+
+from app.services.embedding.embedder import configured_embedding_space, embedding_space_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,7 @@ class QdrantService:
     def __init__(self):
         self.contract_collection = settings.QDRANT_COLLECTION_NAME
         self.legal_collection = settings.QDRANT_LEGAL_COLLECTION_NAME
+        self._embedding_fingerprints: dict[str, str] = {}
         
         is_cloud = bool(
             os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT")
@@ -89,6 +93,7 @@ class QdrantService:
                 )
                 logger.info(f"Initialized Qdrant collection: {self.contract_collection}")
             self._validate_collection_dimension(self.contract_collection)
+            self._validate_embedding_fingerprint(self.contract_collection)
 
             # 2. Indian Legal Knowledge Corpus (Shared across users)
             if self.legal_collection not in existing_names:
@@ -118,10 +123,80 @@ class QdrantService:
                 )
                 logger.info(f"Initialized Qdrant collection: {self.legal_collection}")
             self._validate_collection_dimension(self.legal_collection)
+            self._validate_embedding_fingerprint(self.legal_collection)
 
         except Exception as e:
             logger.error(f"Error checking/creating Qdrant collections: {e}")
             raise
+
+    @staticmethod
+    def _fingerprint_point_id(collection_name: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"contractiq:embedding-space:{collection_name}"))
+
+    def _validate_embedding_fingerprint(self, collection_name: str) -> None:
+        space = configured_embedding_space()
+        if space["provider"] == "bm25":
+            return
+        expected = embedding_space_fingerprint()
+        cached = self._embedding_fingerprints.get(collection_name)
+        if cached == expected:
+            return
+
+        marker_id = self._fingerprint_point_id(collection_name)
+        marker = self.client.retrieve(
+            collection_name=collection_name, ids=[marker_id], with_payload=True, with_vectors=False,
+            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+        )
+        if marker:
+            payload = marker[0].payload or {}
+            actual = payload.get("embedding_fingerprint")
+            if actual != expected:
+                raise RuntimeError(
+                    f"Qdrant collection '{collection_name}' embedding fingerprint mismatch; "
+                    "configured model/preprocessing is incompatible and explicit reindexing is required"
+                )
+            self._embedding_fingerprints[collection_name] = expected
+            return
+
+        count = self.client.count(
+            collection_name=collection_name, exact=True,
+            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+        ).count
+        acknowledged = settings.QDRANT_EXPECTED_EMBEDDING_FINGERPRINT
+        if count and acknowledged != expected:
+            raise RuntimeError(
+                f"Qdrant collection '{collection_name}' has unmarked existing vectors. "
+                "Set QDRANT_EXPECTED_EMBEDDING_FINGERPRINT to the computed configured fingerprint "
+                "only after confirming compatibility; otherwise reindex into a planned compatible collection"
+            )
+
+        vector = [0.0] * settings.EMBEDDING_DIMENSIONS
+        vector[0] = 1.0
+        self.client.upsert(
+            collection_name=collection_name,
+            points=[qmodels.PointStruct(
+                id=marker_id,
+                vector=vector,
+                payload={"contractiq_internal": "embedding_fingerprint", "embedding_fingerprint": expected,
+                         "embedding_space": space},
+            )],
+            wait=True,
+            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+        )
+        confirmed = self.client.retrieve(
+            collection_name=collection_name, ids=[marker_id], with_payload=True, with_vectors=False,
+            timeout=settings.QDRANT_OPERATION_TIMEOUT_SECONDS,
+        )
+        if not confirmed or (confirmed[0].payload or {}).get("embedding_fingerprint") != expected:
+            raise RuntimeError(f"Could not persist embedding fingerprint for Qdrant collection '{collection_name}'")
+        self._embedding_fingerprints[collection_name] = expected
+        logger.info("qdrant_embedding_fingerprint_verified", extra={
+            "collection": collection_name, "embedding_fingerprint": expected,
+            "provider": space["provider"], "model": space["model"],
+        })
+
+    def assert_embedding_fingerprint(self, collection_name: str | None = None) -> None:
+        self._validate_embedding_fingerprint(collection_name or self.contract_collection)
 
     def _validate_collection_dimension(self, collection_name: str) -> None:
         collection = self.client.get_collection(collection_name=collection_name)
@@ -150,6 +225,7 @@ class QdrantService:
         """Idempotently upsert and verify every child point in bounded batches."""
         if not points:
             return 0
+        self._validate_embedding_fingerprint(self.contract_collection)
         contract_ids = {p.get("contract_id") for p in points}
         if len(contract_ids) != 1 or None in contract_ids:
             raise ValueError("A Qdrant chunk batch must contain exactly one contract_id")
@@ -311,6 +387,7 @@ class QdrantService:
 
     def search_dense(self, query_vector: List[float], contract_id: str, limit: int = 20) -> List[Dict[str, Any]]:
         """Searches dense embeddings with a hard contract_id payload filter."""
+        self._validate_embedding_fingerprint(self.contract_collection)
         query_filter = qmodels.Filter(
             must=[
                 qmodels.FieldCondition(
@@ -349,6 +426,7 @@ class QdrantService:
     # ----------------------------------------------------
     def upsert_legal_points(self, points: List[Dict[str, Any]]):
         """Batch upserts statutory sections and judgments into indian_legal_corpus."""
+        self._validate_embedding_fingerprint(self.legal_collection)
         qdrant_points = [
             qmodels.PointStruct(
                 id=p["id"],
@@ -390,6 +468,7 @@ class QdrantService:
         limit: int = 10
     ) -> List[Dict[str, Any]]:
         """Searches the Indian Legal Corpus with optional metadata filters."""
+        self._validate_embedding_fingerprint(self.legal_collection)
         must_conditions = []
         if document_type:
             must_conditions.append(
@@ -400,7 +479,15 @@ class QdrantService:
                 qmodels.FieldCondition(key="act_name", match=qmodels.MatchValue(value=act_name))
             )
 
-        query_filter = qmodels.Filter(must=must_conditions) if must_conditions else None
+        # The collection carries one internal sentinel point that records the
+        # embedding-space fingerprint. Keep it out of legal search results.
+        must_not_conditions = [
+            qmodels.FieldCondition(
+                key="contractiq_internal",
+                match=qmodels.MatchValue(value="embedding_fingerprint"),
+            )
+        ]
+        query_filter = qmodels.Filter(must=must_conditions, must_not=must_not_conditions)
 
         results = self.client.query_points(
             collection_name=self.legal_collection,

@@ -137,37 +137,44 @@ async def _index_contract(
         contract.error_message = None
         await db.commit()
 
-        stage = "embedding_generation"
-        search_texts = [chunk.get("search_content", chunk["content"]) for chunk in children]
-        with profile_stage("embedding_generation", request_id, contract_id=contract.id, item_count=len(search_texts)):
-            embeddings = await embedding_service.get_batch_embeddings(search_texts, request_id=request_id)
-        if len(embeddings) != len(children):
-            raise ContractIndexingError("embedding_generation", "Embedding provider returned an incomplete batch")
         points = []
-        for chunk, vector in zip(children, embeddings):
-            if len(vector) != settings.EMBEDDING_DIMENSIONS:
-                raise ContractIndexingError("embedding_generation", "Embedding provider returned an incompatible vector dimension")
-            point = chunk.copy()
-            point["vector"] = vector
-            points.append(point)
+        if embedding_service.dense_enabled:
+            qdrant_service.assert_embedding_fingerprint(qdrant_service.contract_collection)
+            stage = "embedding_generation"
+            search_texts = [chunk.get("search_content", chunk["content"]) for chunk in children]
+            with profile_stage("embedding_generation", request_id, contract_id=contract.id, item_count=len(search_texts)):
+                embeddings = await embedding_service.get_batch_embeddings(search_texts, request_id=request_id)
+            if len(embeddings) != len(children):
+                raise ContractIndexingError("embedding_generation", "Embedding provider returned an incomplete batch")
+            for chunk, vector in zip(children, embeddings):
+                if len(vector) != settings.EMBEDDING_DIMENSIONS:
+                    raise ContractIndexingError("embedding_generation", "Embedding provider returned an incompatible vector dimension")
+                point = chunk.copy()
+                point["vector"] = vector
+                points.append(point)
 
-        stage = "qdrant_upsert"
-        with profile_stage("qdrant_upsert", request_id, contract_id=contract.id, item_count=len(points)):
-            indexed_count = await asyncio.to_thread(qdrant_service.upsert_chunks, points, request_id)
-        if indexed_count != len(points):
-            raise ContractIndexingError("qdrant_upsert", f"Qdrant verified {indexed_count} of {len(points)} points")
-        stage = "qdrant_index_verification"
-        with profile_stage("qdrant_index_verification", request_id, contract_id=contract.id, item_count=len(points)):
-            reconciled_count = await asyncio.to_thread(
-                qdrant_service.reconcile_contract_points,
-                contract.id,
-                {str(point["id"]) for point in points},
-                request_id,
-            )
-        if reconciled_count != len(points):
-            raise ContractIndexingError(
-                "qdrant_index_verification", f"Qdrant retained {reconciled_count} of {len(points)} expected points"
-            )
+            stage = "qdrant_upsert"
+            with profile_stage("qdrant_upsert", request_id, contract_id=contract.id, item_count=len(points)):
+                indexed_count = await asyncio.to_thread(qdrant_service.upsert_chunks, points, request_id)
+            if indexed_count != len(points):
+                raise ContractIndexingError("qdrant_upsert", f"Qdrant verified {indexed_count} of {len(points)} points")
+            stage = "qdrant_index_verification"
+            with profile_stage("qdrant_index_verification", request_id, contract_id=contract.id, item_count=len(points)):
+                reconciled_count = await asyncio.to_thread(
+                    qdrant_service.reconcile_contract_points,
+                    contract.id,
+                    {str(point["id"]) for point in points},
+                    request_id,
+                )
+            if reconciled_count != len(points):
+                raise ContractIndexingError(
+                    "qdrant_index_verification", f"Qdrant retained {reconciled_count} of {len(points)} expected points"
+                )
+        else:
+            logger.info("contract_indexing_bm25_only", extra={
+                "request_id": request_id, "contract_id": contract.id, "stage": "sparse_indexing",
+                "item_count": len(children), "embedding_provider": "bm25",
+            })
 
         stage = "postgres_persistence"
         with profile_stage("postgres_chunk_persistence", request_id, contract_id=contract.id, item_count=len(chunks_data)):

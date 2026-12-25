@@ -38,20 +38,45 @@ def _fuzzy_match(quote: str, page_text: str) -> tuple[float, str | None]:
     return best_score, best if best_score >= 0.96 else None
 
 
+def _join_overlapping_chunks(parts: list[tuple[int, str]], *, merge_overlap: bool) -> str:
+    ordered = [content.split() for _, content in sorted(parts, key=lambda item: item[0])]
+    merged: list[str] = []
+    for words in ordered:
+        if not words:
+            continue
+        overlap = 0
+        if merge_overlap and merged:
+            cap = min(len(merged), len(words), 256)
+            for size in range(cap, 0, -1):
+                if merged[-size:] == words[:size]:
+                    overlap = size
+                    break
+        merged.extend(words[overlap:])
+    return " ".join(merged)
+
+
 async def verifier_node(state: ContractAuditState):
     findings = state.get("extracted_findings", [])
-    page_parts: dict[int, list[str]] = {}
+    parent_page_parts: dict[int, list[tuple[int, str]]] = {}
+    child_page_parts: dict[int, list[tuple[int, str]]] = {}
     for chunk in state.get("all_chunks", []):
-        if chunk.get("is_parent", False):
-            continue
         try:
             page = int(chunk.get("page_number"))
         except (TypeError, ValueError):
             continue
-        page_parts.setdefault(page, []).append(str(chunk.get("content", "")))
-    page_text = {page: " ".join(parts) for page, parts in page_parts.items()}
+        target = parent_page_parts if chunk.get("is_parent", False) else child_page_parts
+        target.setdefault(page, []).append((int(chunk.get("chunk_index", 0) or 0), str(chunk.get("content", ""))))
+    # Parent chunks preserve source sequence without child overlap. Fall back
+    # to child chunks and remove their shared word overlap when parents are absent.
+    page_text = {}
+    for page in parent_page_parts.keys() | child_page_parts.keys():
+        if page in parent_page_parts:
+            page_text[page] = _join_overlapping_chunks(parent_page_parts[page], merge_overlap=False)
+        else:
+            page_text[page] = _join_overlapping_chunks(child_page_parts[page], merge_overlap=True)
     normalized_pages = {page: _normalize_evidence(text) for page, text in page_text.items()}
-    all_source = _normalize_evidence(" ".join(page_text.values()) or state.get("contract_text", ""))
+    fallback_source = _normalize_evidence(state.get("contract_text", ""))
+    all_source = _normalize_evidence(" ".join(page_text.values()) or fallback_source)
     verified_findings = []
 
     with profile_stage("citation_verification", state.get("request_id", "unknown"),
@@ -64,11 +89,17 @@ async def verifier_node(state: ContractAuditState):
                 requested_page = int(item.get("page_number"))
             except (TypeError, ValueError):
                 requested_page = -1
+            try:
+                total_pages = int(state.get("total_pages") or 0)
+            except (TypeError, ValueError):
+                total_pages = 0
 
             method, status, matched, confidence = "none", "UNVERIFIED", None, 0.0
+            document_match = bool(normalized_quote and normalized_quote in all_source)
+            document_match_pages = [page for page, source in normalized_pages.items() if normalized_quote and normalized_quote in source]
             if not normalized_quote or "..." in normalized_quote or "…" in normalized_quote:
                 status, method = "INSUFFICIENT_EVIDENCE", "quote_incomplete_or_empty"
-            elif requested_page < 1 or (normalized_pages and requested_page not in normalized_pages):
+            elif requested_page < 1 or (total_pages > 0 and requested_page > total_pages):
                 status, method = "INVALID_PAGE", "page_not_present_in_contract"
             else:
                 source_page = normalized_pages.get(requested_page)
@@ -77,8 +108,11 @@ async def verifier_node(state: ContractAuditState):
                 elif source_page is not None and normalized_quote in source_page:
                     start = source_page.find(normalized_quote)
                     status, method, matched, confidence = "VERIFIED_NORMALIZED", "normalized_page_substring", source_page[start:start + len(normalized_quote)], 0.98
-                elif source_page is None and normalized_quote in all_source:
-                    status, method, matched, confidence = "VERIFIED_NORMALIZED", "normalized_document_substring_page_unavailable", normalized_quote, 0.95
+                elif source_page is None and document_match:
+                    # A document-wide match cannot establish the citation page.
+                    status, method, matched = "UNVERIFIED", "document_match_page_index_unavailable", normalized_quote
+                elif source_page is None:
+                    status, method = "UNVERIFIED", "source_page_text_unavailable"
                 elif source_page is not None:
                     ratio, fuzzy = _fuzzy_match(normalized_quote, source_page)
                     if fuzzy:
@@ -96,6 +130,8 @@ async def verifier_node(state: ContractAuditState):
             item["verification_method"] = method
             item["matched_source_evidence"] = matched
             item["verification_confidence"] = confidence
+            item["document_match_found"] = document_match
+            item["document_match_pages"] = document_match_pages
             # Fuzzy resemblance is explicitly not confirmed evidence.
             item["is_verified"] = (
                 status in ("VERIFIED_EXACT", "VERIFIED_NORMALIZED")

@@ -1,6 +1,7 @@
 import {
   Contract,
   AuditReport,
+  AuditProgressEvent,
   Playbook,
   ClauseCitation,
   ChatQueryResponse,
@@ -281,22 +282,64 @@ export async function reindexContract(contractId: string): Promise<Contract> {
   return res.json();
 }
 
-export async function runAudit(contractId: string): Promise<AuditReport> {
-  const res = await fetch(`${API_BASE}/audit/${contractId}`, {
-    method: 'POST',
+export async function runAudit(
+  contractId: string,
+  onProgress?: (event: AuditProgressEvent) => void,
+): Promise<AuditReport> {
+  const res = await fetch(`${API_BASE}/audit/${contractId}/stream`, {
     headers: getHeaders(),
   });
-  if (res.status === 403) {
+  if (res.status === 401 || res.status === 403) {
     const err = await res.json().catch(() => ({}));
     const error: any = new Error(err.detail || 'Sign-in is required to run a full legal review.');
     error.code = 'AUTH_REQUIRED';
     throw error;
   }
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Unable to analyze contract. Please try again.' }));
+    const err = await res.json().catch(() => ({ detail: 'Unable to start the audit stream. Please try again.' }));
     throw new Error(err.detail || 'Unable to analyze this contract right now. Please try again.');
   }
-  return res.json();
+  if (!res.body) throw new Error('The audit progress stream is unavailable. Please try again.');
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completedAuditId: string | undefined;
+  let streamFailure: string | undefined;
+  const parseFrames = (frames: string[]) => {
+    for (const frame of frames) {
+      const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trim()).join('\n');
+      if (!data) continue;
+      const event = JSON.parse(data) as AuditProgressEvent;
+      onProgress?.(event);
+      if (event.status === 'FAILED') streamFailure = event.message || 'The audit failed. Please try again.';
+      if (event.status === 'COMPLETED' || event.status === 'PARTIAL') completedAuditId = event.audit_id;
+    }
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() || '';
+      parseFrames(frames);
+      if (streamFailure) throw new Error(streamFailure);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) parseFrames([buffer]);
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  if (streamFailure) throw new Error(streamFailure);
+  if (!completedAuditId) throw new Error('The audit stream ended before a report was persisted. Please check the audit history.');
+  const report = await fetchLatestAudit(contractId);
+  if (!report || report.id !== completedAuditId) {
+    throw new Error('The audit completed, but its saved report could not be confirmed. Refresh the audit history.');
+  }
+  return report;
 }
 
 export async function fetchLatestAudit(contractId: string): Promise<AuditReport | null> {

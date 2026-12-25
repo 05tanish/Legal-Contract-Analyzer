@@ -1,4 +1,5 @@
 import pytest
+import json
 from unittest.mock import AsyncMock
 
 from app.core.config import settings
@@ -16,8 +17,8 @@ async def test_extractor_keeps_successful_rule_when_another_rule_fails(monkeypat
     monkeypatch.setattr(settings, "EXTRACTION_MAX_RETRIES", 0)
 
     async def create(**kwargs):
-        prompt = kwargs["messages"][1]["content"]
-        if "Rule Category: Failing" in prompt:
+        prompt = json.loads(kwargs["messages"][1]["content"])
+        if prompt["rule_id"] == "rule_1:Failing":
             raise RuntimeError("simulated provider error")
         return ExtractedFinding(
             clause_category="Liability", severity="HIGH",

@@ -38,6 +38,8 @@ export interface RiskFinding {
   matched_source_evidence?: string | null;
   verification_confidence?: number;
   analysis_method?: 'llm' | 'deterministic_trigger';
+  document_match_found?: boolean;
+  document_match_pages?: number[];
   legal_citations?: LegalCitation[];
 }
 
@@ -65,6 +67,14 @@ export interface AuditReport {
   };
   potential_risk_score?: number;
   potential_risk_count?: number;
+  review_complete?: boolean;
+}
+
+export interface AuditProgressEvent {
+  status: string;
+  progress?: number;
+  message?: string;
+  audit_id?: string;
   review_complete?: boolean;
 }
 

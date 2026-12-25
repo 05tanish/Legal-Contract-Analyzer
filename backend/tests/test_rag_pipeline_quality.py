@@ -129,7 +129,11 @@ async def test_verifier_checks_full_quote_on_correct_page_and_preserves_evidence
 async def test_verifier_normalizes_pdf_whitespace_and_rejects_wrong_page_and_ellipsis():
     quote = "This agreement is governed by Section 73 of the Act."
     result = await verifier_node({
-        "all_chunks": [{"page_number": 3, "content": "This agreement is governed by Section\n73 of the Act."}],
+        "total_pages": 3,
+        "all_chunks": [
+            {"page_number": 2, "content": "Unrelated text on the cited page."},
+            {"page_number": 3, "content": "This agreement is governed by Section\n73 of the Act."},
+        ],
         "extracted_findings": [
             ExtractedFinding(clause_category="Law", severity="HIGH", original_text=quote,
                              page_number=3, playbook_rule="x", deviation_explanation="y", proposed_redline="z"),

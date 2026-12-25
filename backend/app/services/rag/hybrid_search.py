@@ -10,7 +10,7 @@ from typing import Any
 from rank_bm25 import BM25Okapi
 
 from app.core.observability import profile_stage
-from app.services.embedding.embedder import embedding_service
+from app.services.embedding.embedder import EmbeddingProviderUnavailable, embedding_service
 from app.services.vector_store.qdrant_client import qdrant_service
 
 logger = logging.getLogger(__name__)
@@ -94,12 +94,19 @@ class HybridSearchEngine:
         if not isinstance(query, str) or not tokenize_legal_text(query) or not contract_id or top_k <= 0:
             return []
 
-        with profile_stage("query_embedding", request_id, audit_id=audit_id, item_count=1):
-            query_vector = await embedding_service.get_embedding(query, request_id=request_id)
-        with profile_stage("dense_qdrant_retrieval", request_id, audit_id=audit_id):
-            dense_hits = await asyncio.to_thread(
-                qdrant_service.search_dense, query_vector=query_vector, contract_id=contract_id, limit=30
-            )
+        dense_hits = []
+        try:
+            qdrant_service.assert_embedding_fingerprint(qdrant_service.contract_collection)
+            with profile_stage("query_embedding", request_id, audit_id=audit_id, item_count=1):
+                query_vector = await embedding_service.get_embedding(query, request_id=request_id)
+            with profile_stage("dense_qdrant_retrieval", request_id, audit_id=audit_id):
+                dense_hits = await asyncio.to_thread(
+                    qdrant_service.search_dense, query_vector=query_vector, contract_id=contract_id, limit=30
+                )
+        except EmbeddingProviderUnavailable:
+            logger.info("dense_retrieval_disabled_bm25_only", extra={
+                "request_id": request_id, "audit_id": audit_id, "stage": "bm25_search",
+            })
 
         child_chunks, bm25 = sparse_index if sparse_index is not None else cls.build_sparse_index(all_contract_chunks)
         sparse_hits: list[dict[str, Any]] = []
@@ -107,13 +114,17 @@ class HybridSearchEngine:
             try:
                 with profile_stage("bm25_search", request_id, audit_id=audit_id):
                     doc_scores = bm25.get_scores(tokenize_legal_text(query))
+                    query_tokens = set(tokenize_legal_text(query))
                     selected = heapq.nlargest(
                         min(30, len(doc_scores)), range(len(doc_scores)), key=lambda index: doc_scores[index]
                     )
                     for index in selected:
                         score = float(doc_scores[index])
-                        if score > 0:
-                            chunk = child_chunks[index]
+                        chunk = child_chunks[index]
+                        has_lexical_overlap = bool(query_tokens & set(tokenize_legal_text(chunk.get("content"))))
+                        # BM25Okapi can return negative scores for very small
+                        # corpora when every document contains a query term.
+                        if score > 0 or has_lexical_overlap:
                             sparse_hits.append({
                                 "chunk_id": str(chunk.get("id", "")), "score": score,
                                 "content": chunk.get("content", ""), "page_number": chunk.get("page_number"),

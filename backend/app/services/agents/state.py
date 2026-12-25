@@ -5,6 +5,7 @@ class ContractAuditState(TypedDict):
     contract_id: str
     contract_text: str
     contract_type: str
+    total_pages: NotRequired[int]
     playbook_name: str
     playbook_rules: List[Dict[str, Any]]
     all_chunks: List[Dict[str, Any]]
@@ -17,6 +18,9 @@ class ContractAuditState(TypedDict):
     extracted_findings: List[ExtractedFinding]
     verified_findings: List[Dict[str, Any]]
     overall_risk_score: float
+    potential_risk_score: NotRequired[float]
+    potential_risk_count: NotRequired[int]
+    review_complete: NotRequired[bool]
     risk_level: str
     executive_summary: str
     query_mode: Optional[str] # CONTRACT_ONLY, LEGAL_ONLY, HYBRID
