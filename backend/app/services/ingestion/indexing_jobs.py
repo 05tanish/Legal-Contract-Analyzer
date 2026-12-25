@@ -19,31 +19,43 @@ def utc_now() -> datetime:
 
 
 async def enqueue_indexing_job(
-    db: AsyncSession, contract: Contract, request_id: str, *, max_attempts: int = 5
+    db: AsyncSession,
+    contract: Contract,
+    request_id: str,
+    *,
+    max_attempts: int = 5,
+    is_new_contract: bool = False,
 ) -> IndexingJob:
     """Create the single durable indexing job associated with a contract."""
-    result = await db.execute(select(IndexingJob).where(IndexingJob.contract_id == contract.id))
-    existing = result.scalars().first()
-    if existing:
-        return existing
+    contract_id = contract.id
+    if not is_new_contract:
+        result = await db.execute(select(IndexingJob).where(IndexingJob.contract_id == contract_id))
+        existing = result.scalars().first()
+        if existing:
+            return existing
+    now = utc_now()
     job = IndexingJob(
-        id=str(uuid.uuid4()), contract_id=contract.id, status="PENDING",
-        attempt_count=0, max_attempts=max_attempts, available_at=utc_now(),
-        request_id=request_id,
+        id=str(uuid.uuid4()), contract_id=contract_id, status="PENDING",
+        attempt_count=0, max_attempts=max_attempts, available_at=now,
+        request_id=request_id, created_at=now, updated_at=now,
     )
     db.add(job)
     contract.status = "PROCESSING"
     contract.error_message = None
+    contract.updated_at = now
     try:
         await db.flush()
         return job
     except IntegrityError:
         await db.rollback()
-        result = await db.execute(select(IndexingJob).where(IndexingJob.contract_id == contract.id))
+        result = await db.execute(select(IndexingJob).where(IndexingJob.contract_id == contract_id))
         existing = result.scalars().first()
         if existing:
-            contract.status = "PROCESSING"
-            contract.error_message = None
+            await db.execute(
+                update(Contract)
+                .where(Contract.id == contract_id, Contract.status != "READY")
+                .values(status="PROCESSING", error_message=None, updated_at=now)
+            )
             return existing
         raise
 

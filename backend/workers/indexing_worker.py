@@ -81,6 +81,7 @@ async def process_next_indexing_job(worker_id: str) -> bool:
             )
             logger.info("indexing_job_completed", extra={
                 "request_id": job["request_id"], "contract_id": job["contract_id"],
+                "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),
                 "stage": "indexing_complete", "item_count": job["attempt_count"],
             })
     except asyncio.CancelledError:
@@ -89,12 +90,14 @@ async def process_next_indexing_job(worker_id: str) -> bool:
     except StaleIndexingLease:
         logger.warning("stale_indexing_worker_stopped", extra={
             "request_id": job["request_id"], "contract_id": job["contract_id"],
+            "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),
             "stage": "indexing_lease_validation",
         })
     except Exception as exc:
         stage = exc.stage if isinstance(exc, ContractIndexingError) else "worker_execution"
         logger.exception("indexing_job_attempt_failed", extra={
             "request_id": job["request_id"], "contract_id": job["contract_id"],
+            "job_id": job["id"], "worker_id": worker_id, "pid": os.getpid(),
             "stage": stage, "exception_class": type(exc).__name__,
             "retry_attempt": job["attempt_count"],
         })
@@ -118,8 +121,12 @@ async def run_worker() -> None:
     await init_db()
     if (settings.ENVIRONMENT.lower() == "production" or os.environ.get("RENDER")) and "sqlite" in db_session.db_url:
         raise RuntimeError("Production indexing worker requires the same shared PostgreSQL DATABASE_URL as the API")
-    worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4()}"
-    logger.info("indexing_worker_started", extra={"stage": "worker_start"})
+    hostname = socket.gethostname()
+    pid = os.getpid()
+    worker_id = f"{hostname}:{pid}:{uuid.uuid4()}"
+    logger.info("indexing_worker_started", extra={
+        "stage": "worker_start", "worker_id": worker_id, "pid": pid, "hostname": hostname,
+    })
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
     stop_requested = asyncio.Event()
@@ -128,7 +135,8 @@ async def run_worker() -> None:
         if stop_requested.is_set():
             return
         logger.info("indexing_worker_shutdown_signal", extra={
-            "stage": "worker_shutdown", "safe_error_message": f"Received {sig_name}",
+            "stage": "worker_shutdown", "worker_id": worker_id, "pid": pid,
+            "safe_error_message": f"Received {sig_name}",
         })
         stop_requested.set()
         if main_task and not main_task.done():

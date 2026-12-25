@@ -337,23 +337,27 @@ async def upload_contract(
         response = ContractResponse.model_validate(existing_inflight)
         return response.model_copy(update={"indexing_job_id": existing_job.id})
 
+    now = datetime.utcnow()
     contract = Contract(
+        id=str(uuid.uuid4()),
         filename=file.filename,
         file_path=file_path,
         file_hash=file_digest,
         file_size_bytes=bytes_written,
         total_pages=0,
+        contract_type="UNCLASSIFIED",
         status="UPLOADING",
         is_guest=is_guest_upload,
         user_id=current_user.id if current_user else None,
         guest_session_id=guest_session_id if is_guest_upload else None,
         expires_at=expires_at,
+        created_at=now,
+        updated_at=now,
     )
     try:
-        with profile_stage("upload_contract_persistence", request_id, contract_id="pending"):
+        with profile_stage("upload_contract_persistence", request_id, contract_id=contract.id):
             db.add(contract)
             await db.commit()
-            await db.refresh(contract)
     except Exception:
         with suppress(OSError):
             os.remove(file_path)
@@ -362,22 +366,37 @@ async def upload_contract(
     # Persist the source before queuing. Parsing, embeddings and vector indexing
     # run in the database-backed worker, so the API never reports READY early.
     cloud_info = None
+    cloudinary_service.reset_last_upload_error()
+    cloudinary_configured = cloudinary_service.is_configured()
     try:
         clean_name = re.sub(r'[^a-zA-Z0-9_.\-]', '_', file.filename)
         public_id = f"{contract.id}_{os.path.splitext(clean_name)[0]}"
-        with profile_stage("upload_cloudinary", request_id):
+        with profile_stage("upload_cloudinary", request_id, contract_id=contract.id) as cloud_stage:
             cloud_info = await cloudinary_service.upload_document(
                 file_path=file_path,
                 public_id=public_id,
                 folder="guest_contracts" if is_guest_upload else "contracts"
             )
+            if cloud_info and cloud_info.get("secure_url"):
+                cloud_stage["outcome"] = "ok"
+            else:
+                last_err = cloudinary_service.get_last_upload_error()
+                if last_err:
+                    cloud_stage["outcome"] = "error"
+                    cloud_stage.update(last_err)
+                elif not cloudinary_configured:
+                    cloud_stage["outcome"] = "skipped"
+                    cloud_stage["safe_error_message"] = "Cloudinary is not configured."
+                else:
+                    cloud_stage["outcome"] = "error"
+                    cloud_stage["safe_error_message"] = "Cloudinary upload returned no remote URL."
     except Exception as e:
         logger.warning("cloudinary_source_upload_failed", extra={
             "request_id": request_id, "contract_id": contract.id, "stage": "upload_cloudinary",
             "exception_class": type(e).__name__,
-            "safe_error_message": "Local source retained; durable worker storage must be shared or remote.",
+            "safe_error_message": "Cloudinary upload raised an exception.",
         })
-    if cloud_info:
+    if cloud_info and cloud_info.get("secure_url"):
         contract.cloudinary_url = cloud_info.get("secure_url")
         contract.cloudinary_public_id = cloud_info.get("public_id")
         with profile_stage("upload_cloudinary_metadata_persistence", request_id, contract_id=contract.id):
@@ -388,8 +407,13 @@ async def upload_contract(
 
     production_runtime = settings.ENVIRONMENT.lower() == "production" or bool(os.environ.get("RENDER"))
     if production_runtime and not contract.cloudinary_url and not settings.INDEXING_SHARED_UPLOADS:
+        with suppress(OSError):
+            os.remove(file_path)
         contract.status = "FAILED"
-        contract.error_message = "Durable indexing storage is unavailable; configure Cloudinary or shared uploads."
+        contract.error_message = (
+            "Durable source storage is unavailable; configure Cloudinary upload permissions "
+            "or a real persistent shared upload volume."
+        )
         await db.commit()
         raise HTTPException(
             status_code=503,
@@ -398,9 +422,8 @@ async def upload_contract(
         )
 
     with profile_stage("indexing_job_persistence", request_id, contract_id=contract.id):
-        job = await enqueue_indexing_job(db, contract, request_id)
+        job = await enqueue_indexing_job(db, contract, request_id, is_new_contract=True)
         await db.commit()
-        await db.refresh(contract)
 
     # Cache metadata for instant PDF streaming
     with profile_stage("upload_response_preparation", request_id):

@@ -111,7 +111,7 @@ def test_supervisor_starts_both_processes_and_shuts_down_gracefully_without_orph
         assert json.loads(env_file.read_text()) == {
             "shared": "render-shared-secret",
             "unbuf": "1",
-            "shared_uploads": "true",
+            "shared_uploads": None,
         }
 
         proc.send_signal(signal.SIGTERM)

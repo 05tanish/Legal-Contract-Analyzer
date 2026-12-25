@@ -1,6 +1,8 @@
 import os
 import asyncio
+import contextvars
 import logging
+import re
 from typing import Optional
 import cloudinary
 import cloudinary.uploader
@@ -8,6 +10,35 @@ import httpx
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+_last_upload_error: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "cloudinary_last_upload_error", default=None
+)
+
+_SECRET_PATTERN = re.compile(
+    r"(?i)(api[_-]?key|api[_-]?secret|signature|token|authorization|password)\s*[=:]\s*[^\s&,\";]+"
+)
+_URL_PATTERN = re.compile(r"https?://\S+")
+_HTTP_CODE_PATTERN = re.compile(r"\bError\s+(\d{3})\b")
+
+
+def _sanitize_cloudinary_error(exc: Exception) -> dict:
+    """Extract safe diagnostic metadata without exposing secrets, tokens, or URLs."""
+    raw_msg = str(exc) or ""
+    status_code = getattr(exc, "http_code", None)
+    if not isinstance(status_code, int):
+        match = _HTTP_CODE_PATTERN.search(raw_msg)
+        status_code = int(match.group(1)) if match else None
+    scrubbed = _URL_PATTERN.sub("[redacted-url]", raw_msg)
+    scrubbed = _SECRET_PATTERN.sub(r"\1=[redacted]", scrubbed)
+    scrubbed = " ".join(scrubbed.split())[:220]
+    info = {
+        "exception_class": type(exc).__name__,
+        "safe_error_message": scrubbed or f"Cloudinary request failed ({type(exc).__name__})",
+    }
+    if status_code is not None:
+        info["status_code"] = status_code
+    return info
 
 class CloudinaryService:
     def __init__(self):
@@ -36,6 +67,14 @@ class CloudinaryService:
     def is_configured(self) -> bool:
         """Returns True if Cloudinary credentials are provided and valid."""
         return self._ensure_configured()
+
+    @staticmethod
+    def reset_last_upload_error() -> None:
+        _last_upload_error.set(None)
+
+    @staticmethod
+    def get_last_upload_error() -> Optional[dict]:
+        return _last_upload_error.get()
 
     async def upload_file(
         self,
@@ -80,8 +119,13 @@ class CloudinaryService:
             logger.info("Document uploaded to Cloudinary successfully.")
             return secure_url
 
-        except Exception:
-            logger.error("Cloudinary upload failed. Falling back to local storage.")
+        except Exception as exc:
+            err_info = _sanitize_cloudinary_error(exc)
+            _last_upload_error.set(err_info)
+            logger.error(
+                "Cloudinary upload failed. Falling back to local storage.",
+                extra={"stage": "upload_cloudinary", **err_info},
+            )
             return None
 
     async def upload_document(
@@ -93,9 +137,14 @@ class CloudinaryService:
         """
         Uploads document and returns dict containing both 'secure_url' and 'public_id'.
         """
+        _last_upload_error.set(None)
         if not self._ensure_configured():
             return None
         if not os.path.exists(file_path):
+            _last_upload_error.set({
+                "exception_class": "FileNotFoundError",
+                "safe_error_message": "Source file is missing before Cloudinary upload.",
+            })
             return None
         try:
             upload_kwargs = {
@@ -112,14 +161,27 @@ class CloudinaryService:
                 file_path,
                 **upload_kwargs
             )
+            secure_url = result.get("secure_url")
+            if not secure_url:
+                _last_upload_error.set({
+                    "exception_class": "ValueError",
+                    "safe_error_message": "Cloudinary response omitted secure_url.",
+                })
+                logger.error(
+                    "Cloudinary document upload returned no secure_url.",
+                    extra={"stage": "upload_cloudinary", "exception_class": "ValueError"},
+                )
+                return None
             return {
-                "secure_url": result.get("secure_url"),
+                "secure_url": secure_url,
                 "public_id": result.get("public_id")
             }
         except Exception as exc:
+            err_info = _sanitize_cloudinary_error(exc)
+            _last_upload_error.set(err_info)
             logger.error(
                 "Cloudinary document upload failed.",
-                extra={"stage": "upload_cloudinary", "exception_class": type(exc).__name__},
+                extra={"stage": "upload_cloudinary", **err_info},
             )
             return None
 
@@ -147,8 +209,11 @@ class CloudinaryService:
             else:
                 logger.warning("Cloudinary destroy returned unexpected status: %s", status)
                 return False
-        except Exception:
-            logger.error("Error deleting document from Cloudinary.")
+        except Exception as exc:
+            logger.error(
+                "Error deleting document from Cloudinary.",
+                extra={"stage": "delete_cloudinary", **_sanitize_cloudinary_error(exc)},
+            )
             return False
 
     async def download_file(self, file_url: str, destination_path: str) -> bool:
@@ -167,8 +232,11 @@ class CloudinaryService:
                 else:
                     logger.warning("Failed to download from Cloudinary (HTTP %s).", resp.status_code)
                     return False
-        except Exception:
-            logger.error("Error downloading document from Cloudinary.")
+        except Exception as exc:
+            logger.error(
+                "Error downloading document from Cloudinary.",
+                extra={"stage": "download_cloudinary", **_sanitize_cloudinary_error(exc)},
+            )
             return False
 
 cloudinary_service = CloudinaryService()

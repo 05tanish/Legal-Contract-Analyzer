@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -66,9 +67,9 @@ class SupervisorConfig:
 def _child_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
     env = dict(base_env or os.environ)
     env["PYTHONUNBUFFERED"] = "1"
-    # API and indexing worker run inside the same container filesystem in single-service
-    # Render mode, so local uploads are shared unless explicitly overridden.
-    env.setdefault("INDEXING_SHARED_UPLOADS", "true")
+    # Do NOT treat an ephemeral single-container filesystem as durable storage;
+    # configure Cloudinary or explicitly set INDEXING_SHARED_UPLOADS=true only
+    # when a real persistent shared volume is mounted.
     existing_path = env.get("PYTHONPATH", "")
     parts = [p for p in existing_path.split(os.pathsep) if p] if existing_path else []
     if _BACKEND_DIR not in parts:
@@ -134,7 +135,8 @@ class ServiceSupervisor:
             start_new_session=True,
         )
         logger.info("supervisor_started_process", extra={
-            "stage": "supervisor_start", "provider": name, "item_count": proc.pid,
+            "stage": "supervisor_start", "provider": name, "pid": proc.pid,
+            "hostname": socket.gethostname(),
         })
         return proc
 

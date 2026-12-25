@@ -12,24 +12,30 @@ from starlette.responses import Response
 
 @contextmanager
 def profile_stage(stage: str, correlation_id: str, **fields):
-    """Log a stage duration on success or failure without recording payloads."""
+    """Log a stage duration on success or failure without recording payloads.
+
+    Yields a mutable dict so callers can mark handled errors or skipped steps
+    (for example ``stage_state["outcome"] = "error"``) instead of falsely
+    reporting ``outcome="ok"``.
+    """
     started = time.perf_counter()
-    outcome = "ok"
+    stage_state: dict = {"outcome": "ok"}
     try:
-        yield
+        yield stage_state
     except BaseException as exc:
-        outcome = "error"
-        fields["exception_class"] = type(exc).__name__
+        stage_state["outcome"] = "error"
+        stage_state["exception_class"] = type(exc).__name__
         # Provider errors can contain request details. Keep logs useful without
         # copying response bodies, URLs, credentials, or contract text.
         status = getattr(exc, "status_code", None)
-        fields["safe_error_message"] = (
+        stage_state["safe_error_message"] = (
             f"External operation returned HTTP {status}"
             if isinstance(status, int)
             else "Stage operation failed; inspect the server traceback"
         )
         raise
     finally:
+        outcome = stage_state.pop("outcome", "ok")
         logging.getLogger("performance").info(
             "stage_completed",
             extra={
@@ -38,6 +44,7 @@ def profile_stage(stage: str, correlation_id: str, **fields):
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                 "outcome": outcome,
                 **fields,
+                **stage_state,
             },
         )
 
@@ -81,6 +88,7 @@ class JsonFormatter(logging.Formatter):
             "queue_wait_ms", "cost_usd",
             "failed_rules",
             "exception_class", "safe_error_message", "retry_attempt", "stream_completed",
+            "pid", "worker_id", "hostname", "job_id",
         ):
             value = getattr(record, field, None)
             if value is not None:
