@@ -12,8 +12,10 @@ class ContractAuditState(TypedDict):
     parent_chunks_map: Dict[str, str] # parent_id -> full parent text
     retrieved_contexts: Dict[str, List[Dict[str, Any]]] # rule_category -> list of reranked chunks
     retrieval_rule_outcomes: NotRequired[List[Dict[str, Any]]]
+    retrieval_fallback_meta: NotRequired[Dict[str, Any]]
     extraction_rule_outcomes: NotRequired[List[Dict[str, Any]]]
     audit_coverage: NotRequired[Dict[str, Any]]
+    routing_trace: NotRequired[List[str]]
     legal_contexts: Optional[Dict[str, List[Dict[str, Any]]]] # rule_category -> matching Indian Acts/Cases
     extracted_findings: List[ExtractedFinding]
     verified_findings: List[Dict[str, Any]]

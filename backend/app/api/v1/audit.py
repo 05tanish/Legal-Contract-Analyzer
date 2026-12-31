@@ -225,6 +225,7 @@ async def _run_graph(initial_state: dict, progress: ProgressCallback | None = No
     stages = {
         "triage": (15, "Classifying contract"),
         "retriever": (35, "Retrieving evidence for playbook rules"),
+        "skip_to_summary": (75, "Summarizing incomplete rule coverage"),
         "extractor": (65, "Reviewing retrieved contract evidence"),
         "verifier": (82, "Verifying complete quotations and page citations"),
         "redline": (92, "Calculating confirmed and potential risk"),
@@ -470,6 +471,7 @@ async def stream_contract_audit(
                     "message": "Audit report persisted.",
                     "audit_id": report.id,
                     "review_complete": report.review_complete,
+                    "coverage": serialized_report.get("coverage"),
                     "report": serialized_report,
                 })
                 logger.info("audit_stream_report_persisted", extra={

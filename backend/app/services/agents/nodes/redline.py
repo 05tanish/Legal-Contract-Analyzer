@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 from app.core.observability import profile_stage
 from app.services.agents.state import ContractAuditState
@@ -41,16 +42,27 @@ def _calculate_risk(state):
         level = "LOW"
 
     coverage = state.get("audit_coverage", {})
+    retrieval_meta = state.get("retrieval_fallback_meta", {})
     rule_outcomes = state.get("extraction_rule_outcomes", [])
     failed_rules = state.get("failed_extraction_rules", [])
-    incomplete = not coverage.get("complete", False) or any(
+
+    rules_complete = bool(coverage.get("rules_complete", coverage.get("complete", False)))
+    degraded_rules = int(coverage.get("degraded_rules", retrieval_meta.get("degraded_rule_count", 0)) or 0)
+    bm25_fallback_rules = list(
+        coverage.get("bm25_fallback_rules") or retrieval_meta.get("bm25_fallback_rules") or []
+    )
+    degraded = bool(coverage.get("degraded", False) or retrieval_meta.get("degraded", False) or degraded_rules > 0)
+
+    incomplete = (not rules_complete) or degraded or any(
         finding.get("is_verified") is not True
         and str(finding.get("severity", "LOW")).upper() != "ACCEPTABLE"
         for finding in findings
     )
     if not coverage and rule_outcomes:
-        incomplete = any(outcome.get("status") not in ("EXTRACTED", "NO_RELEVANT_EVIDENCE")
-                         for outcome in rule_outcomes)
+        incomplete = degraded or any(
+            outcome.get("status") not in ("EXTRACTED", "NO_RELEVANT_EVIDENCE")
+            for outcome in rule_outcomes
+        )
     parts = [
         f"Contract audit reviewed the '{state.get('playbook_name', 'Standard Playbook')}' benchmark.",
         f"Confirmed risk: {level} (score {confirmed_score}/100) based only on evidence verified on the cited page.",
@@ -62,6 +74,11 @@ def _calculate_risk(state):
             "REVIEW INCOMPLETE: one or more playbook rules were not fully reviewed. "
             "The confirmed score is not a safety assessment and may understate contract risk."
         )
+    if degraded:
+        parts.append(
+            f"DEGRADED RETRIEVAL: dense vector search was unavailable for {max(degraded_rules, len(bm25_fallback_rules))} rule(s); "
+            "BM25 lexical fallback was used."
+        )
     if failed_rules:
         parts.append(f"Retrieval or extraction failed for {len(failed_rules)} rule(s).")
     actions = [f for f in confirmed if str(f.get("severity", "")).upper() in ("CRITICAL", "HIGH")]
@@ -72,10 +89,47 @@ def _calculate_risk(state):
     elif potential:
         parts.append("Unverified potential findings require review before relying on this score.")
 
+    verification_counts: dict[str, int] = {}
+    findings_by_category: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        vstatus = str(finding.get("verification_status") or "UNVERIFIED")
+        verification_counts[vstatus] = verification_counts.get(vstatus, 0) + 1
+        cat_key = str(finding.get("clause_category") or "").casefold()
+        findings_by_category.setdefault(cat_key, []).append(finding)
+
+    enriched_outcomes = []
+    for outcome in coverage.get("rule_outcomes", []):
+        cat_key = str(outcome.get("category") or "").casefold()
+        matched_findings = findings_by_category.get(cat_key, [])
+        verified_count = sum(
+            1 for f in matched_findings
+            if f.get("is_verified") is True and f.get("analysis_method", "llm") == "llm"
+        )
+        unverified_count = len(matched_findings) - verified_count
+        enriched_outcomes.append({
+            **outcome,
+            "findings_count": len(matched_findings),
+            "verified_findings_count": verified_count,
+            "unverified_findings_count": unverified_count,
+            "verification_statuses": sorted({
+                str(f.get("verification_status") or "UNVERIFIED") for f in matched_findings
+            }),
+        })
+
     final_coverage = dict(coverage)
-    final_coverage["rules_complete"] = coverage.get("complete", False)
+    final_coverage["rules_complete"] = rules_complete
     final_coverage["complete"] = not incomplete
+    final_coverage["degraded"] = degraded
+    final_coverage["degraded_rules"] = max(degraded_rules, len(bm25_fallback_rules))
+    final_coverage["bm25_fallback_rules"] = bm25_fallback_rules
+    final_coverage["verified_findings"] = len(confirmed)
     final_coverage["unverified_findings"] = len(potential)
+    final_coverage["verification_counts"] = verification_counts
+    final_coverage["error_breakdown"] = dict(coverage.get("error_breakdown") or {})
+    final_coverage["total_retries"] = int(coverage.get("total_retries") or 0)
+    final_coverage["routing_trace"] = list(state.get("routing_trace") or coverage.get("routing_trace") or [])
+    if enriched_outcomes:
+        final_coverage["rule_outcomes"] = enriched_outcomes
 
     return {
         "overall_risk_score": confirmed_score,

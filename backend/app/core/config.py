@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     EXTRACTION_MAX_EXCERPTS_PER_RULE: int = 4
     EXTRACTION_GROUP_SIZE: int = 2
     RETRIEVAL_MAX_CONCURRENCY: int = 4
+    RETRIEVAL_MAX_RETRIES: int = 1
 
     # Database-backed indexing worker leases. Multiple worker processes can
     # safely share the same PostgreSQL database without Redis/Celery delivery.

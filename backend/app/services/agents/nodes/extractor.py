@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import random
 import time
 import unicodedata
 from typing import Any
@@ -11,6 +10,7 @@ from app.core.config import settings
 from app.core.llm_router import llm_router
 from app.core.observability import profile_stage
 from app.schemas.audit import ExtractedFinding, GroupedExtractedFindings
+from app.services.agents.errors import backoff_delay_seconds, classify_error
 from app.services.agents.state import ContractAuditState
 
 logger = logging.getLogger(__name__)
@@ -28,19 +28,6 @@ _COMPACT_INSTRUCTIONS = [
 ]
 
 
-def _retryable(exc: Exception) -> bool:
-    status = getattr(exc, "status_code", None)
-    if isinstance(status, int) and status in (400, 401, 403, 404, 422):
-        return False
-    name = type(exc).__name__
-    return (
-        isinstance(exc, (asyncio.TimeoutError, TimeoutError))
-        or status == 429
-        or (isinstance(status, int) and 500 <= status < 600)
-        or name in {"APITimeoutError", "RateLimitError", "APIConnectionError", "InternalServerError"}
-    )
-
-
 def _rule_contexts(state: ContractAuditState) -> list[dict[str, Any]]:
     rules = state.get("playbook_rules", [])
     outcomes = state.get("retrieval_rule_outcomes")
@@ -52,8 +39,19 @@ def _rule_contexts(state: ContractAuditState) -> list[dict[str, Any]]:
         outcome = outcomes[index] if outcomes and index < len(outcomes) else None
         chunks = outcome.get("chunks", []) if outcome else legacy.get(rule_id, legacy.get(category, []))
         retrieval_status = outcome.get("status") if outcome else ("SUCCESS" if chunks else "NO_RESULTS")
-        result.append({"rule": rule, "rule_id": rule_id, "category": category,
-                       "chunks": chunks or [], "retrieval_status": retrieval_status})
+        result.append({
+            "rule": rule,
+            "rule_id": rule_id,
+            "category": category,
+            "chunks": chunks or [],
+            "retrieval_status": retrieval_status,
+            "retrieval_mode": outcome.get("retrieval_mode", "none") if outcome else ("hybrid" if chunks else "none"),
+            "fallback_used": bool(outcome.get("fallback_used", False)) if outcome else False,
+            "retrieval_error_class": outcome.get("error_class") if outcome else None,
+            "retrieval_error_category": outcome.get("error_category") if outcome else None,
+            "retrieval_retryable": outcome.get("retryable") if outcome else None,
+            "retrieval_retry_attempts": int(outcome.get("retry_attempts") or 0) if outcome else 0,
+        })
     return result
 
 
@@ -154,6 +152,145 @@ def _deduplicate_findings(findings: list[ExtractedFinding]) -> list[ExtractedFin
     return unique
 
 
+def _build_extraction_coverage(
+    contexts: list[dict[str, Any]],
+    statuses: list[dict[str, Any]],
+    metrics: dict[str, int],
+) -> dict[str, Any]:
+    rules_complete = bool(contexts) and all(x["status"] == "EXTRACTED" for x in statuses)
+    bm25_fallback_rules = [x["rule_id"] for x in contexts if x.get("retrieval_mode") == "bm25_fallback"]
+    degraded_rules = sum(1 for x in contexts if x.get("fallback_used"))
+    degraded = degraded_rules > 0
+    error_breakdown: dict[str, int] = {}
+    for status in statuses:
+        cat = status.get("error_category")
+        if cat:
+            error_breakdown[str(cat)] = error_breakdown.get(str(cat), 0) + 1
+    for ctx in contexts:
+        # Preserve dense outage visibility even when BM25 fallback recovered the rule.
+        if ctx.get("fallback_used") and ctx.get("retrieval_error_category"):
+            rcat = str(ctx["retrieval_error_category"])
+            error_breakdown[rcat] = error_breakdown.get(rcat, 0) + 1
+    total_retries = sum(
+        int(ctx.get("retrieval_retry_attempts") or 0) + int(status.get("retry_count") or 0)
+        for ctx, status in zip(contexts, statuses)
+    )
+    return {
+        "total_rules": len(contexts),
+        "successfully_retrieved_rules": sum(x["retrieval_status"] == "SUCCESS" for x in contexts),
+        "rules_with_evidence": sum(bool(x["chunks"]) for x in contexts),
+        "successfully_extracted_rules": sum(x["status"] == "EXTRACTED" for x in statuses),
+        "failed_rules": sum(x["status"] in ("EXTRACTION_FAILED", "RETRIEVAL_FAILED") for x in statuses),
+        "unreviewed_rules": sum(x["status"] in ("NO_RELEVANT_EVIDENCE", "NOT_REVIEWED") for x in statuses),
+        "degraded_rules": degraded_rules,
+        "bm25_fallback_rules": bm25_fallback_rules,
+        "degraded": degraded,
+        "rules_complete": rules_complete,
+        "complete": rules_complete and not degraded,
+        "error_breakdown": error_breakdown,
+        "total_retries": total_retries,
+        "llm_calls": metrics["llm_calls"],
+        "grouped_calls": metrics["grouped_calls"],
+        "fallback_calls": metrics["fallback_calls"],
+        "input_tokens": metrics["input_tokens"],
+        "output_tokens": metrics["output_tokens"],
+        "rule_outcomes": [
+            {
+                "rule_id": status["rule_id"],
+                "category": status["category"],
+                "retrieval_status": context["retrieval_status"],
+                "retrieval_mode": context["retrieval_mode"],
+                "fallback_used": context["fallback_used"],
+                "retrieval_error_class": context.get("retrieval_error_class"),
+                "retrieval_error_category": context.get("retrieval_error_category"),
+                "retrieval_retry_attempts": context.get("retrieval_retry_attempts", 0),
+                "status": status["status"],
+                "error": status.get("error"),
+                "error_class": status.get("error_class"),
+                "error_category": status.get("error_category"),
+                "retryable": status.get("retryable"),
+                "retry_count": status.get("retry_count", 0),
+                "used_group": bool(status.get("used_group", False)),
+                "used_fallback": bool(status.get("used_fallback", False)),
+            }
+            for context, status in zip(contexts, statuses)
+        ],
+    }
+
+
+def build_skipped_extraction_output(
+    state: ContractAuditState,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Build deterministic extraction outcomes and coverage when extraction is skipped."""
+    contexts = _rule_contexts(state)
+    statuses: list[dict[str, Any]] = []
+    for item in contexts:
+        if item["retrieval_status"] == "FAILED":
+            statuses.append({
+                "rule_id": item["rule_id"],
+                "category": item["category"],
+                "status": "RETRIEVAL_FAILED",
+                "error": "RETRIEVAL_FAILED",
+                "error_class": item.get("retrieval_error_class"),
+                "error_category": item.get("retrieval_error_category"),
+                "retryable": item.get("retrieval_retryable"),
+                "retry_count": 0,
+                "used_group": False,
+                "used_fallback": False,
+            })
+        elif reason:
+            statuses.append({
+                "rule_id": item["rule_id"],
+                "category": item["category"],
+                "status": "NOT_REVIEWED",
+                "error": reason,
+                "error_class": None,
+                "error_category": "skipped_no_input",
+                "retryable": False,
+                "retry_count": 0,
+                "used_group": False,
+                "used_fallback": False,
+            })
+        else:
+            statuses.append({
+                "rule_id": item["rule_id"],
+                "category": item["category"],
+                "status": "NO_RELEVANT_EVIDENCE",
+                "error": "NO_RELEVANT_EVIDENCE",
+                "error_class": None,
+                "error_category": None,
+                "retryable": None,
+                "retry_count": 0,
+                "used_group": False,
+                "used_fallback": False,
+            })
+
+    metrics = {"llm_calls": 0, "grouped_calls": 0, "fallback_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    failed = [entry["category"] for entry in statuses if entry["status"] in ("EXTRACTION_FAILED", "RETRIEVAL_FAILED")]
+    coverage = _build_extraction_coverage(contexts, statuses, metrics)
+    if reason:
+        coverage["skip_reason"] = reason
+    return {
+        "extracted_findings": [],
+        "verified_findings": [],
+        "failed_extraction_rules": failed,
+        "extraction_rule_outcomes": statuses,
+        "audit_coverage": coverage,
+    }
+
+
+def _empty_meta(*, used_group: bool = False, used_fallback: bool = False) -> dict[str, Any]:
+    return {
+        "retry_count": 0,
+        "error_class": None,
+        "error_category": None,
+        "retryable": None,
+        "used_group": used_group,
+        "used_fallback": used_fallback,
+    }
+
+
 async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
     contexts = _rule_contexts(state)
     findings: list[ExtractedFinding] = []
@@ -178,17 +315,24 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
 
     if has_api_keys:
         semaphore = asyncio.Semaphore(max(1, settings.EXTRACTION_MAX_CONCURRENCY))
+        max_retries = max(0, settings.EXTRACTION_MAX_RETRIES)
 
-        async def extract_one(item: dict[str, Any], *, is_fallback: bool = False) -> tuple[dict[str, Any], ExtractedFinding | None, str | None]:
+        async def extract_one(
+            item: dict[str, Any], *, is_fallback: bool = False
+        ) -> tuple[dict[str, Any], ExtractedFinding | None, str | None, dict[str, Any]]:
             rule, category, chunks = item["rule"], item["category"], item["chunks"]
             rule_started = time.perf_counter()
             if item["retrieval_status"] == "FAILED":
-                return item, None, "RETRIEVAL_FAILED"
+                meta = _empty_meta(used_fallback=is_fallback)
+                meta["error_class"] = item.get("retrieval_error_class")
+                meta["error_category"] = item.get("retrieval_error_category")
+                meta["retryable"] = item.get("retrieval_retryable")
+                return item, None, "RETRIEVAL_FAILED", meta
             if not chunks:
-                return item, None, "NO_RELEVANT_EVIDENCE"
+                return item, None, "NO_RELEVANT_EVIDENCE", _empty_meta(used_fallback=is_fallback)
             excerpts = _build_excerpts(chunks)
             if not excerpts:
-                return item, None, "NO_RELEVANT_EVIDENCE"
+                return item, None, "NO_RELEVANT_EVIDENCE", _empty_meta(used_fallback=is_fallback)
             prompt_payload = {
                 "task": "Review the contract excerpts against this single playbook rule.",
                 "rule_id": item["rule_id"],
@@ -205,7 +349,7 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
             semaphore_wait_started = time.perf_counter()
             async with semaphore:
                 semaphore_wait_ms = round((time.perf_counter() - semaphore_wait_started) * 1000, 2)
-                for attempt in range(max(0, settings.EXTRACTION_MAX_RETRIES) + 1):
+                for attempt in range(max_retries + 1):
                     try:
                         metrics["llm_calls"] += 1
                         if is_fallback:
@@ -235,12 +379,21 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                             "input_tokens": input_tokens or None, "output_tokens": output_tokens or None,
                             "retry_attempt": attempt,
                         })
-                        return item, finding, None
+                        meta = _empty_meta(used_fallback=is_fallback)
+                        meta["retry_count"] = attempt
+                        return item, finding, None, meta
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        if attempt < settings.EXTRACTION_MAX_RETRIES and _retryable(exc):
-                            await asyncio.sleep(min(4.0, 0.5 * 2**attempt) + random.uniform(0, 0.2))
+                        err_cat, retryable = classify_error(exc)
+                        if attempt < max_retries and retryable:
+                            logger.warning("extraction_rule_retrying", extra={
+                                "request_id": request_id, "audit_id": audit_id,
+                                "stage": "extraction_rule", "retry_attempt": attempt,
+                                "exception_class": type(exc).__name__,
+                                "error_category": err_cat, "retryable": True,
+                            })
+                            await asyncio.sleep(backoff_delay_seconds(attempt, base=0.5, cap=4.0, jitter=0.2))
                             continue
                         logger.warning("extraction_rule_failed", extra={
                             "request_id": request_id, "audit_id": audit_id,
@@ -249,11 +402,23 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                             ), "queue_wait_ms": semaphore_wait_ms,
                             "prompt_chars": len(prompt), "retry_attempt": attempt,
                             "exception_class": type(exc).__name__,
+                            "error_category": err_cat, "retryable": retryable,
                         })
-                        return item, None, type(exc).__name__
-            return item, None, "UnknownError"
+                        meta = _empty_meta(used_fallback=is_fallback)
+                        meta["retry_count"] = attempt
+                        meta["error_class"] = type(exc).__name__
+                        meta["error_category"] = err_cat
+                        meta["retryable"] = retryable
+                        return item, None, type(exc).__name__, meta
+            meta = _empty_meta(used_fallback=is_fallback)
+            meta["error_class"] = "UnknownError"
+            meta["error_category"] = "unknown_error"
+            meta["retryable"] = False
+            return item, None, "UnknownError", meta
 
-        async def extract_group(group: list[dict[str, Any]]) -> list[tuple[dict[str, Any], ExtractedFinding | None, str | None]]:
+        async def extract_group(
+            group: list[dict[str, Any]]
+        ) -> list[tuple[dict[str, Any], ExtractedFinding | None, str | None, dict[str, Any]]]:
             if len(group) == 1:
                 return [await extract_one(group[0])]
 
@@ -263,7 +428,7 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                 merged_chunks.extend(item["chunks"])
             excerpts = _build_excerpts(merged_chunks)
             if not excerpts:
-                return [(item, None, "NO_RELEVANT_EVIDENCE") for item in group]
+                return [(item, None, "NO_RELEVANT_EVIDENCE", _empty_meta()) for item in group]
 
             rule_specs = [{
                 "rule_id": item["rule_id"],
@@ -281,11 +446,13 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
             }
             prompt = json.dumps(prompt_payload, ensure_ascii=False, separators=(",", ":"))
             grouped_results: dict[str, ExtractedFinding] = {}
+            group_retry_count = 0
             group_started = time.perf_counter()
             semaphore_wait_started = time.perf_counter()
             async with semaphore:
                 semaphore_wait_ms = round((time.perf_counter() - semaphore_wait_started) * 1000, 2)
-                for attempt in range(max(0, settings.EXTRACTION_MAX_RETRIES) + 1):
+                for attempt in range(max_retries + 1):
+                    group_retry_count = attempt
                     try:
                         metrics["llm_calls"] += 1
                         metrics["grouped_calls"] += 1
@@ -324,29 +491,34 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
-                        if attempt < settings.EXTRACTION_MAX_RETRIES and _retryable(exc):
-                            await asyncio.sleep(min(4.0, 0.5 * 2**attempt) + random.uniform(0, 0.2))
+                        err_cat, retryable = classify_error(exc)
+                        if attempt < max_retries and retryable:
+                            await asyncio.sleep(backoff_delay_seconds(attempt, base=0.5, cap=4.0, jitter=0.2))
                             continue
                         logger.warning("extraction_group_fallback", extra={
                             "request_id": request_id, "audit_id": audit_id,
                             "stage": "extraction_group", "item_count": len(group),
                             "exception_class": type(exc).__name__,
+                            "error_category": err_cat, "retryable": retryable,
+                            "retry_attempt": attempt,
                         })
                         break
 
             # Fall back to per-rule extraction ONLY for any missing or unmapped rules.
             missing = [item for item in group if item["rule_id"] not in grouped_results]
-            fallback_map: dict[str, tuple[dict[str, Any], ExtractedFinding | None, str | None]] = {}
+            fallback_map: dict[str, tuple[dict[str, Any], ExtractedFinding | None, str | None, dict[str, Any]]] = {}
             if missing:
                 fallback_outputs = await asyncio.gather(*(extract_one(item, is_fallback=True) for item in missing))
                 for out in fallback_outputs:
                     fallback_map[out[0]["rule_id"]] = out
 
-            ordered: list[tuple[dict[str, Any], ExtractedFinding | None, str | None]] = []
+            ordered: list[tuple[dict[str, Any], ExtractedFinding | None, str | None, dict[str, Any]]] = []
             for item in group:
                 rid = item["rule_id"]
                 if rid in grouped_results:
-                    ordered.append((item, grouped_results[rid], None))
+                    meta = _empty_meta(used_group=True, used_fallback=False)
+                    meta["retry_count"] = group_retry_count
+                    ordered.append((item, grouped_results[rid], None, meta))
                 else:
                     ordered.append(fallback_map[rid])
             return ordered
@@ -356,22 +528,32 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
         groups = _group_compatible_items(eligible, max(1, settings.EXTRACTION_GROUP_SIZE))
 
         group_results = await asyncio.gather(*(extract_group(group) for group in groups), return_exceptions=True)
-        outcome_by_rule_id: dict[str, tuple[dict[str, Any], ExtractedFinding | None, str | None]] = {}
+        outcome_by_rule_id: dict[str, tuple[dict[str, Any], ExtractedFinding | None, str | None, dict[str, Any]]] = {}
         for item in ineligible:
             err = "RETRIEVAL_FAILED" if item["retrieval_status"] == "FAILED" else "NO_RELEVANT_EVIDENCE"
-            outcome_by_rule_id[item["rule_id"]] = (item, None, err)
+            meta = _empty_meta()
+            if item["retrieval_status"] == "FAILED":
+                meta["error_class"] = item.get("retrieval_error_class")
+                meta["error_category"] = item.get("retrieval_error_category")
+                meta["retryable"] = item.get("retrieval_retryable")
+            outcome_by_rule_id[item["rule_id"]] = (item, None, err, meta)
         for group, result in zip(groups, group_results):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):
+                err_cat, retryable = classify_error(result)
                 for item in group:
-                    outcome_by_rule_id[item["rule_id"]] = (item, None, type(result).__name__)
+                    meta = _empty_meta()
+                    meta["error_class"] = type(result).__name__
+                    meta["error_category"] = err_cat
+                    meta["retryable"] = retryable
+                    outcome_by_rule_id[item["rule_id"]] = (item, None, type(result).__name__, meta)
                 continue
             for entry in result:
                 outcome_by_rule_id[entry[0]["rule_id"]] = entry
 
         for context_item in contexts:
-            item, finding, error = outcome_by_rule_id[context_item["rule_id"]]
+            item, finding, error, meta = outcome_by_rule_id[context_item["rule_id"]]
             if finding is not None:
                 findings.append(finding)
                 status = "EXTRACTED"
@@ -381,15 +563,24 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                 status = "NO_RELEVANT_EVIDENCE"
             else:
                 status = "EXTRACTION_FAILED"
-            statuses.append({"rule_id": item["rule_id"], "category": item["category"],
-                             "status": status, "error": error})
+            statuses.append({
+                "rule_id": item["rule_id"],
+                "category": item["category"],
+                "status": status,
+                "error": error,
+                **meta,
+            })
     else:
         # Keep the local trigger detector as a potential-risk aid. A lack of a
         # trigger is never reported as compliance without an LLM review.
         for item in contexts:
             rule, category, chunks = item["rule"], item["category"], item["chunks"]
+            meta = _empty_meta()
             if item["retrieval_status"] == "FAILED":
                 status, error = "RETRIEVAL_FAILED", None
+                meta["error_class"] = item.get("retrieval_error_class")
+                meta["error_category"] = item.get("retrieval_error_category")
+                meta["retryable"] = item.get("retrieval_retryable")
             elif not chunks:
                 status, error = "NO_RELEVANT_EVIDENCE", None
             else:
@@ -410,42 +601,36 @@ async def _extractor_node(state: ContractAuditState) -> dict[str, Any]:
                         analysis_method="deterministic_trigger",
                     ))
                     status, error = "NOT_REVIEWED", "deterministic_provider_unavailable"
+                    meta["error_category"] = "provider_unavailable"
                 else:
                     status, error = "NOT_REVIEWED", "no_structured_extraction_provider"
-            statuses.append({"rule_id": item["rule_id"], "category": category, "status": status, "error": error})
+                    meta["error_category"] = "provider_unavailable"
+            statuses.append({
+                "rule_id": item["rule_id"],
+                "category": category,
+                "status": status,
+                "error": error,
+                **meta,
+            })
 
     findings = _deduplicate_findings(findings)
     failed = [entry["category"] for entry in statuses if entry["status"] in ("EXTRACTION_FAILED", "RETRIEVAL_FAILED")]
-    coverage = {
-        "total_rules": len(contexts),
-        "successfully_retrieved_rules": sum(x["retrieval_status"] == "SUCCESS" for x in contexts),
-        "rules_with_evidence": sum(bool(x["chunks"]) for x in contexts),
-        "successfully_extracted_rules": sum(x["status"] == "EXTRACTED" for x in statuses),
-        "failed_rules": sum(x["status"] in ("EXTRACTION_FAILED", "RETRIEVAL_FAILED") for x in statuses),
-        "unreviewed_rules": sum(x["status"] in ("NO_RELEVANT_EVIDENCE", "NOT_REVIEWED") for x in statuses),
-        "complete": bool(contexts) and all(x["status"] == "EXTRACTED" for x in statuses),
-        "llm_calls": metrics["llm_calls"],
-        "grouped_calls": metrics["grouped_calls"],
-        "fallback_calls": metrics["fallback_calls"],
-        "input_tokens": metrics["input_tokens"],
-        "output_tokens": metrics["output_tokens"],
-        "rule_outcomes": [
-            {"rule_id": status["rule_id"], "category": status["category"],
-             "retrieval_status": context["retrieval_status"], "status": status["status"],
-             "error": status.get("error")}
-            for context, status in zip(contexts, statuses)
-        ],
-    }
+    coverage = _build_extraction_coverage(contexts, statuses, metrics)
     logger.info("extraction_completed", extra={
         "request_id": request_id, "audit_id": audit_id,
         "item_count": len(contexts), "failed_rule_count": len(failed),
         "unreviewed_rule_count": coverage["unreviewed_rules"],
+        "degraded_rule_count": coverage["degraded_rules"],
         "request_count": metrics["llm_calls"],
         "input_tokens": metrics["input_tokens"] or None,
         "output_tokens": metrics["output_tokens"] or None,
     })
-    return {"extracted_findings": findings, "failed_extraction_rules": failed,
-            "extraction_rule_outcomes": statuses, "audit_coverage": coverage}
+    return {
+        "extracted_findings": findings,
+        "failed_extraction_rules": failed,
+        "extraction_rule_outcomes": statuses,
+        "audit_coverage": coverage,
+    }
 
 
 async def extractor_node(state: ContractAuditState) -> dict[str, Any]:
