@@ -34,8 +34,25 @@ class Settings(BaseSettings):
     QDRANT_UPSERT_BATCH_SIZE: int = 100
     QDRANT_MAX_RETRIES: int = 2
 
-    # Redis / Celery
+    # Redis / Rate Limiting
     REDIS_URL: str = "redis://localhost:6379/0"
+    RATE_LIMIT_ENABLED: bool = True
+    # Optional dedicated Redis URL for rate limiting (falls back to REDIS_URL if configured).
+    RATE_LIMIT_REDIS_URL: str = ""
+    UPSTASH_REDIS_REST_URL: str = ""
+    UPSTASH_REDIS_REST_TOKEN: str = ""
+    RATE_LIMIT_REDIS_TIMEOUT_SECONDS: float = 1.5
+    RATE_LIMIT_REDIS_RETRY_COOLDOWN_SECONDS: float = 15.0
+    RATE_LIMIT_FAIL_CLOSED: bool = False
+    RATE_LIMIT_TRUST_PROXY_HEADERS: bool = True
+    RATE_LIMIT_TRUSTED_PROXY_HOPS: int = 1
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 10
+    RATE_LIMIT_UPLOAD_PER_MINUTE: int = 10
+    RATE_LIMIT_AUDIT_PER_MINUTE: int = 10
+    RATE_LIMIT_CHAT_PER_MINUTE: int = 20
+    RATE_LIMIT_ADMIN_PER_MINUTE: int = 5
+    RATE_LIMIT_DEFAULT_PER_MINUTE: int = 120
 
     # LLM Settings
     OPENAI_API_KEY: str = ""
@@ -100,9 +117,21 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
-    # File Uploads
+    # File Uploads & PDF Malware / Active-Content Scanning
     UPLOAD_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../uploads"))
     MAX_FILE_SIZE_MB: int = 50
+    PDF_MALWARE_SCAN_ENABLED: bool = True
+    # Optional ClamAV daemon (clamd) over TCP or Unix socket.
+    # Ensure clamd StreamMaxLength >= MAX_FILE_SIZE_MB.
+    CLAMAV_HOST: str = ""
+    CLAMAV_PORT: int = 3310
+    CLAMAV_SOCKET_PATH: str = ""
+    CLAMAV_TIMEOUT_SECONDS: float = 15.0
+    # When ClamAV is configured, production/cloud defaults fail-closed (HTTP 503 on outage).
+    PDF_MALWARE_FAIL_CLOSED: bool = False
+    PDF_MAX_PAGES: int = 500
+    PDF_MAX_XREF_OBJECTS: int = 25000
+    PDF_REQUIRE_VALID_STRUCTURE: bool = False
 
     def model_post_init(self, __context):
         production_runtime = self.ENVIRONMENT.lower() == "production" or bool(os.environ.get("RENDER"))

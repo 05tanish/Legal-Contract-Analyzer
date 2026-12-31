@@ -1,0 +1,57 @@
+{
+  "fixture_id": "synthetic_eval_contracts_v1",
+  "dataset_version": "1.0.0",
+  "license": "CC0-1.0 (synthetic fixture authored solely for automated evaluation; contains no real client or personal data)",
+  "contracts": [
+    {
+      "contract_id": "synthetic_msa_in_v1",
+      "title": "Synthetic Indian Master Services Agreement",
+      "jurisdiction": "India",
+      "pages": [
+        {
+          "page_number": 1,
+          "content": "MASTER SERVICES AGREEMENT\n\nThis Master Services Agreement is entered into as of January 15, 2026 between Acme Cloud India Private Limited (Customer) and Northstar Software Solutions Private Limited (Supplier). The parties enter into this Agreement to establish commercial terms for enterprise software engineering services delivered in Bengaluru, India.\n\nSection 1. Definitions and Scope\nServices means the software development, maintenance, and consulting deliverables described in an executed Statement of Work. Fees means the undisputed amounts payable by Customer to Supplier under an executed Statement of Work during the applicable billing period."
+        },
+        {
+          "page_number": 2,
+          "content": "Section 2. Confidentiality and Non-Disclosure\nEach party agrees to hold the other party's Confidential Information in strict confidence and use it solely to perform obligations under this Agreement. Confidentiality obligations under this Section 2 shall survive for three (3) years following expiration or termination of this Agreement, except that trade secrets shall remain protected for so long as they qualify as trade secrets under applicable law. Information already in the public domain or independently developed without reference to Confidential Information is excluded.\n\nSection 3. Termination\nCustomer may terminate this Agreement for convenience without cause upon thirty (30) days prior written notice to Supplier. Either party may terminate immediately for material breach if such breach remains uncured thirty (30) days after receipt of written notice describing the breach in reasonable detail."
+        },
+        {
+          "page_number": 3,
+          "content": "Section 4. Indemnification\nSupplier shall indemnify, defend, and hold harmless Customer and its officers, directors, and employees from and against any third-party claims, damages, losses, and reasonable attorney fees arising out of any allegation that the Services infringe or misappropriate a third party's intellectual property rights. Customer shall provide prompt written notice of any such claim and grant Supplier sole control of the defense and settlement.\n\nSection 5. Limitation of Liability\nExcept for excluded claims expressly set forth herein, in no event shall either party's aggregate liability arising out of or related to this Agreement exceed the total Fees paid or payable by Customer to Supplier in the twelve (12) months immediately preceding the event giving rise to the claim. Neither party shall be liable for indirect, incidental, or consequential damages, including lost profits."
+        },
+        {
+          "page_number": 4,
+          "content": "Section 6. Post-Termination Non-Compete Covenant\nFor a period of twenty-four (24) months following expiration or termination of this Agreement for any reason, Supplier's founders and key assigned personnel shall not engage in any competing business or provide substantially similar software engineering services to any entity operating in India. This restraint of trade applies nationwide across India regardless of whether Confidential Information is used."
+        },
+        {
+          "page_number": 5,
+          "content": "Section 7. Governing Law and Jurisdiction\nThis Agreement shall be governed by and construed in accordance with the laws of India, without regard to conflict of laws principles. Subject to Section 8, the courts located in Mumbai, Maharashtra shall have exclusive jurisdiction over any legal proceedings arising out of this Agreement.\n\nSection 8. Dispute Resolution and Arbitration\nAny dispute, controversy, or claim arising out of or relating to this Agreement shall first be referred to senior executives for amicable settlement within fifteen (15) days. Failing resolution, the dispute shall be finally resolved by arbitration under the Arbitration and Conciliation Act, 1996 before a sole arbitrator. The seat and venue of arbitration shall be Bengaluru, India, and proceedings shall be conducted in English."
+        }
+      ]
+    },
+    {
+      "contract_id": "synthetic_saas_de_v1",
+      "title": "Synthetic Delaware SaaS Subscription Agreement",
+      "jurisdiction": "Delaware, USA",
+      "pages": [
+        {
+          "page_number": 1,
+          "content": "SOFTWARE AS A SERVICE SUBSCRIPTION AGREEMENT\n\nThis Subscription Agreement is made between Horizon Analytics Inc. (Customer) and Orbit Data Systems Inc. (Vendor) for cloud analytics software subscriptions. Subscription Term means the initial twelve (12) month period stated on the applicable Order Form."
+        },
+        {
+          "page_number": 2,
+          "content": "Section 2. Non-Solicitation of Employees\nDuring the Subscription Term and for twelve (12) months thereafter, neither party shall directly solicit or induce any employee of the other party who was materially involved in performing or receiving the Services to terminate employment with the other party. General public job advertisements not specifically targeted at such employees shall not violate this Section 2."
+        },
+        {
+          "page_number": 3,
+          "content": "Section 3. Uncapped Liability Carve-Outs\nNotwithstanding any limitation of liability in this Agreement, Vendor's liability for data security breaches, gross negligence, willful misconduct, or unauthorized disclosure of Customer Data shall be unlimited liability with no financial cap, and no limitation of liability shall apply to such claims."
+        },
+        {
+          "page_number": 4,
+          "content": "Section 4. Governing Law\nThis Agreement shall be governed by and construed in accordance with the laws of the State of Delaware, without regard to its conflict of laws rules. Any judicial proceeding permitted under this Agreement shall be brought exclusively in the state or federal courts located in Wilmington, Delaware."
+        }
+      ]
+    }
+  ]
+}

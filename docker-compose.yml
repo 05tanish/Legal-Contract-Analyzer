@@ -90,6 +90,29 @@ services:
     depends_on:
       - backend
 
+  # Optional local Redis for distributed rate limiting. Start with: docker compose --profile redis up
+  # Then set RATE_LIMIT_REDIS_URL=redis://redis:6379/0 in backend/.env.
+  redis:
+    image: redis:7-alpine
+    container_name: legal_contract_redis
+    restart: unless-stopped
+    profiles: [redis]
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  # Optional ClamAV antivirus daemon. Start with: docker compose --profile security up
+  # Then set CLAMAV_HOST=clamav and CLAMAV_PORT=3310 in backend/.env.
+  clamav:
+    image: clamav/clamav:1.4
+    container_name: legal_contract_clamav
+    restart: unless-stopped
+    profiles: [security]
+    ports:
+      - "3310:3310"
+    volumes:
+      - clamav_data:/var/lib/clamav
+
   # Grafana Cloud observability. Start with: docker compose --profile observability up
   alloy:
     image: grafana/alloy:v1.13.1
@@ -116,4 +139,5 @@ services:
 volumes:
   postgres_data:
   backend_uploads:
+  clamav_data:
   alloy_data:

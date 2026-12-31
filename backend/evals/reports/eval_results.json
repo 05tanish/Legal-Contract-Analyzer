@@ -1,0 +1,762 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-30T10:39:44.333936+00:00",
+    "dataset_version": "1.0.0",
+    "dataset_path": "/Users/tanishjain/carrer/mainprojects/legal contract analyzer/backend/evals/benchmark_dataset.json",
+    "fixtures_path": "/Users/tanishjain/carrer/mainprojects/legal contract analyzer/backend/evals/fixtures/synthetic_contracts_v1.json",
+    "label_source": "synthetic_authored_ground_truth",
+    "lawyer_reviewed": false,
+    "human_reviewer_notes": "Labels are authored alongside the synthetic fixtures for reproducible engineering evaluation. They are NOT lawyer-reviewed legal opinions. Supply human-reviewed cases with lawyer_reviewed=true and secondary_reviewer_severity for inter-annotator agreement.",
+    "case_count": 10,
+    "contract_count": 2,
+    "python_version": "3.12.5",
+    "platform": "macOS-15.8.5-arm64-arm-64bit",
+    "provider_versions": {
+      "ragas": "0.4.4",
+      "openai": "3.76.1",
+      "groq": "1.7.0",
+      "qdrant-client": "1.21.0",
+      "rank-bm25": "0.2.2",
+      "scikit-learn": "1.8.0",
+      "langgraph": "1.3.6"
+    },
+    "active_llm_provider": null,
+    "active_llm_model": null,
+    "embedding_provider_setting": "bm25",
+    "embedding_model": "text-embedding-3-large"
+  },
+  "retrieval": {
+    "top_k": 3,
+    "strategies": {
+      "bm25_only": {
+        "status": "calculated",
+        "summary": {
+          "cases": 10,
+          "recall_at_3": 1.0,
+          "mrr": 0.85,
+          "ndcg_at_3": 0.8893,
+          "context_precision_proxy_at_3": 0.85,
+          "context_recall_proxy": 1.0,
+          "page_hit_rate": 1.0,
+          "mean_latency_ms": 0.467
+        },
+        "cases": [
+          {
+            "case_id": "in_governing_law_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 5,
+            "expected_page": 5,
+            "top_page_matches": true,
+            "latency_ms": 0.549
+          },
+          {
+            "case_id": "in_confidentiality_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.563
+          },
+          {
+            "case_id": "in_liability_cap_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.479
+          },
+          {
+            "case_id": "de_uncapped_liability_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.331
+          },
+          {
+            "case_id": "in_indemnity_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.486
+          },
+          {
+            "case_id": "in_termination_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.497
+          },
+          {
+            "case_id": "in_non_compete_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 4,
+            "expected_page": 4,
+            "top_page_matches": true,
+            "latency_ms": 0.763
+          },
+          {
+            "case_id": "de_non_solicitation_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.277
+          },
+          {
+            "case_id": "in_dispute_resolution_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 5,
+            "expected_page": 5,
+            "top_page_matches": true,
+            "latency_ms": 0.51
+          },
+          {
+            "case_id": "de_governing_law_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 4,
+            "expected_page": 4,
+            "top_page_matches": true,
+            "latency_ms": 0.213
+          }
+        ]
+      },
+      "dense_only": {
+        "status": "skipped",
+        "reason": "Dense embeddings disabled (EMBEDDING_PROVIDER resolved to bm25)."
+      },
+      "hybrid_bm25_dense": {
+        "status": "skipped",
+        "reason": "Dense embeddings disabled (EMBEDDING_PROVIDER resolved to bm25)."
+      },
+      "hybrid_lexical_reranker": {
+        "status": "calculated",
+        "note": "BM25-only fallback candidates (dense unavailable)",
+        "summary": {
+          "cases": 10,
+          "recall_at_3": 1.0,
+          "mrr": 0.85,
+          "ndcg_at_3": 0.8893,
+          "context_precision_proxy_at_3": 0.85,
+          "context_recall_proxy": 1.0,
+          "page_hit_rate": 1.0,
+          "mean_latency_ms": 0.396
+        },
+        "cases": [
+          {
+            "case_id": "in_governing_law_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 5,
+            "expected_page": 5,
+            "top_page_matches": true,
+            "latency_ms": 0.596
+          },
+          {
+            "case_id": "in_confidentiality_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.488
+          },
+          {
+            "case_id": "in_liability_cap_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.468
+          },
+          {
+            "case_id": "de_uncapped_liability_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.266
+          },
+          {
+            "case_id": "in_indemnity_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 3,
+            "expected_page": 3,
+            "top_page_matches": true,
+            "latency_ms": 0.426
+          },
+          {
+            "case_id": "in_termination_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.423
+          },
+          {
+            "case_id": "in_non_compete_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 4,
+            "expected_page": 4,
+            "top_page_matches": true,
+            "latency_ms": 0.532
+          },
+          {
+            "case_id": "de_non_solicitation_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 2,
+            "expected_page": 2,
+            "top_page_matches": true,
+            "latency_ms": 0.171
+          },
+          {
+            "case_id": "in_dispute_resolution_01",
+            "contract_id": "synthetic_msa_in_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 0.5,
+            "ndcg_at_k": 0.6309297535714575,
+            "context_precision_proxy": 0.5,
+            "context_recall_proxy": 1.0,
+            "top_page": 5,
+            "expected_page": 5,
+            "top_page_matches": true,
+            "latency_ms": 0.44
+          },
+          {
+            "case_id": "de_governing_law_01",
+            "contract_id": "synthetic_saas_de_v1",
+            "relevant_count": 1,
+            "retrieved_count": 3,
+            "recall_at_k": 1.0,
+            "mrr": 1.0,
+            "ndcg_at_k": 1.0,
+            "context_precision_proxy": 1.0,
+            "context_recall_proxy": 1.0,
+            "top_page": 4,
+            "expected_page": 4,
+            "top_page_matches": true,
+            "latency_ms": 0.152
+          }
+        ]
+      },
+      "hybrid_cross_encoder": {
+        "status": "skipped",
+        "reason": "Cross-encoder comparison disabled (pass --cross-encoder-model to enable)."
+      }
+    }
+  },
+  "ragas": {
+    "ragas_version": "0.4.4",
+    "judge_provider": null,
+    "judge_model": null,
+    "embedding_provider": null,
+    "embedding_model": null,
+    "dataset_schema": "ragas.EvaluationDataset / ragas.SingleTurnSample",
+    "metrics": {
+      "faithfulness": {
+        "status": "skipped",
+        "score": null,
+        "reason": "Skipped via --skip-ragas flag."
+      },
+      "answer_relevancy": {
+        "status": "skipped",
+        "score": null,
+        "reason": "Skipped via --skip-ragas flag."
+      },
+      "context_precision_with_reference": {
+        "status": "skipped",
+        "score": null,
+        "reason": "Skipped via --skip-ragas flag."
+      },
+      "context_recall": {
+        "status": "skipped",
+        "score": null,
+        "reason": "Skipped via --skip-ragas flag."
+      }
+    },
+    "per_case": []
+  },
+  "clause_detection": {
+    "detector_mode": "CUAD_ML",
+    "classifier_class": "OneVsRestClassifier",
+    "model_dir": "/Users/tanishjain/carrer/mainprojects/legal contract analyzer/models",
+    "categories_evaluated": [
+      "cap_on_liability",
+      "confidentiality",
+      "dispute_resolution",
+      "governing_law",
+      "indemnity",
+      "no_solicit_of_employees",
+      "non_compete",
+      "termination_for_convenience",
+      "uncapped_liability"
+    ],
+    "metrics": {
+      "micro_precision": 0.8889,
+      "micro_recall": 0.8,
+      "micro_f1": 0.8421,
+      "macro_precision": 0.7222,
+      "macro_recall": 0.7778,
+      "macro_f1": 0.7407,
+      "per_category": {
+        "cap_on_liability": {
+          "tp": 1,
+          "fp": 1,
+          "fn": 0,
+          "tn": 0,
+          "support": 1,
+          "precision": 0.5,
+          "recall": 1.0,
+          "f1": 0.6667
+        },
+        "confidentiality": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "support": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "dispute_resolution": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "support": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "governing_law": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "tn": 0,
+          "support": 2,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "indemnity": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "support": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "no_solicit_of_employees": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "support": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "non_compete": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "support": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "termination_for_convenience": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 1,
+          "tn": 1,
+          "support": 1,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "uncapped_liability": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 0,
+          "tn": 1,
+          "support": 1,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      },
+      "confusion_matrices_ovr": {
+        "cap_on_liability": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "confidentiality": [
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "dispute_resolution": [
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "governing_law": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            2
+          ]
+        ],
+        "indemnity": [
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "no_solicit_of_employees": [
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "non_compete": [
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "termination_for_convenience": [
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "uncapped_liability": [
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      }
+    }
+  },
+  "evidence_and_citations": {
+    "status": "partial",
+    "total_cases": 10,
+    "total_findings": 5,
+    "missing_findings_count": 5,
+    "exact_evidence_match_rate": 1.0,
+    "normalized_evidence_match_rate": 0.0,
+    "verified_evidence_rate": 0.0,
+    "fuzzy_only_rate": 0.0,
+    "correct_page_attribution_rate": 1.0,
+    "unsupported_finding_rate": 0.0,
+    "false_positive_rate": null,
+    "unverified_finding_rate": 1.0,
+    "acceptable_case_count": 0,
+    "note": "VERIFIED_FUZZY matches are excluded from verified_evidence_rate and counted in unverified_finding_rate."
+  },
+  "risk_scoring": {
+    "score_type": "heuristic_weighted_sum_not_probability",
+    "cases": 5,
+    "severity_accuracy": 1.0,
+    "macro_f1": 1.0,
+    "labels": [
+      "CRITICAL",
+      "HIGH",
+      "MEDIUM",
+      "LOW",
+      "ACCEPTABLE"
+    ],
+    "confusion_matrix": [
+      [
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        2,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    ],
+    "reviewer_agreement": {
+      "status": "skipped",
+      "reason": "No secondary human reviewer labels present in dataset.",
+      "cohens_kappa": null
+    },
+    "status": "partial"
+  },
+  "latency_and_cost": {
+    "pdf_parsing_ms": 20.037,
+    "chunking_ms": 0.479,
+    "embedding_generation_ms": 0.0,
+    "dense_retrieval_ms": 0.0,
+    "bm25_retrieval_ms": 4.669,
+    "reranking_ms": 3.962,
+    "llm_extraction_ms": 0.155,
+    "evidence_verification_ms": 0.924,
+    "full_audit_duration_ms": 11.994,
+    "llm_calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "estimated_cost_usd": null,
+    "cost_model": null
+  },
+  "baseline_comparison": null,
+  "skipped_components": [
+    {
+      "component": "hybrid_cross_encoder",
+      "reason": "Cross-encoder comparison disabled (pass --cross-encoder-model to enable)."
+    }
+  ],
+  "per_query_failures": [
+    {
+      "case_id": "in_governing_law_01",
+      "stage": "evidence_verification",
+      "reason": "Finding unverified (VERIFIED_EXACT / exact_page_substring)."
+    },
+    {
+      "case_id": "in_confidentiality_01",
+      "stage": "audit_extraction",
+      "reason": "No finding emitted for rule (LLM provider unavailable, failed, or no trigger match)."
+    },
+    {
+      "case_id": "in_liability_cap_01",
+      "stage": "audit_extraction",
+      "reason": "No finding emitted for rule (LLM provider unavailable, failed, or no trigger match)."
+    },
+    {
+      "case_id": "in_indemnity_01",
+      "stage": "evidence_verification",
+      "reason": "Finding unverified (VERIFIED_EXACT / exact_page_substring)."
+    },
+    {
+      "case_id": "in_termination_01",
+      "stage": "evidence_verification",
+      "reason": "Finding unverified (VERIFIED_EXACT / exact_page_substring)."
+    },
+    {
+      "case_id": "in_non_compete_01",
+      "stage": "evidence_verification",
+      "reason": "Finding unverified (VERIFIED_EXACT / exact_page_substring)."
+    },
+    {
+      "case_id": "in_dispute_resolution_01",
+      "stage": "audit_extraction",
+      "reason": "No finding emitted for rule (LLM provider unavailable, failed, or no trigger match)."
+    },
+    {
+      "case_id": "de_uncapped_liability_01",
+      "stage": "evidence_verification",
+      "reason": "Finding unverified (VERIFIED_EXACT / exact_page_substring)."
+    },
+    {
+      "case_id": "de_non_solicitation_01",
+      "stage": "audit_extraction",
+      "reason": "No finding emitted for rule (LLM provider unavailable, failed, or no trigger match)."
+    },
+    {
+      "case_id": "de_governing_law_01",
+      "stage": "audit_extraction",
+      "reason": "No finding emitted for rule (LLM provider unavailable, failed, or no trigger match)."
+    }
+  ]
+}

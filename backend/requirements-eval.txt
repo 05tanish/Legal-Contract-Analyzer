@@ -1,0 +1,7 @@
+# Optional evaluation dependencies for backend/evals/run_ragas_eval.py
+# Kept separate from backend/requirements.txt so production containers remain lean.
+ragas==0.4.4
+datasets>=4.0.0
+langchain-openai>=0.2.0
+# Optional cross-encoder comparison (large PyTorch dependency; install only if benchmarking):
+# sentence-transformers>=3.3.0

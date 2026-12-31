@@ -33,8 +33,9 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir greenlet>=3.0.3 && \
     pip install --no-cache-dir -r requirements.txt
 
-# Copy backend source
+# Copy backend source and CUAD clause detection model artifacts
 COPY backend/ /app/backend/
+COPY models/ /app/models/
 
 # Copy built frontend assets from Stage 1 into frontend dist
 COPY --from=frontend-builder /build/dist /app/frontend/dist

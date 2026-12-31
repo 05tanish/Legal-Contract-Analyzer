@@ -1,0 +1,57 @@
+section,name,metric,value,status,detail
+retrieval,bm25_only,cases,10,calculated,
+retrieval,bm25_only,recall_at_3,1.0,calculated,
+retrieval,bm25_only,mrr,0.85,calculated,
+retrieval,bm25_only,ndcg_at_3,0.8893,calculated,
+retrieval,bm25_only,context_precision_proxy_at_3,0.85,calculated,
+retrieval,bm25_only,context_recall_proxy,1.0,calculated,
+retrieval,bm25_only,page_hit_rate,1.0,calculated,
+retrieval,bm25_only,mean_latency_ms,0.979,calculated,
+retrieval,dense_only,status,,skipped,EmbeddingProviderError
+retrieval,hybrid_bm25_dense,status,,skipped,EmbeddingProviderError
+retrieval,hybrid_lexical_reranker,cases,10,calculated,
+retrieval,hybrid_lexical_reranker,recall_at_3,1.0,calculated,
+retrieval,hybrid_lexical_reranker,mrr,0.85,calculated,
+retrieval,hybrid_lexical_reranker,ndcg_at_3,0.8893,calculated,
+retrieval,hybrid_lexical_reranker,context_precision_proxy_at_3,0.85,calculated,
+retrieval,hybrid_lexical_reranker,context_recall_proxy,1.0,calculated,
+retrieval,hybrid_lexical_reranker,page_hit_rate,1.0,calculated,
+retrieval,hybrid_lexical_reranker,mean_latency_ms,0.708,calculated,
+retrieval,hybrid_cross_encoder,status,,skipped,Cross-encoder comparison disabled (pass --cross-encoder-model to enable).
+ragas,faithfulness,mean_score,,skipped,No LLM-generated audit responses were produced (provider unavailable or failed).
+ragas,answer_relevancy,mean_score,,skipped,No LLM-generated audit responses were produced (provider unavailable or failed).
+ragas,context_precision_with_reference,mean_score,,failed,InstructorRetryException
+ragas,context_recall,mean_score,,failed,InstructorRetryException
+clause_detection,CUAD_ML,micro_precision,0.8889,calculated,
+clause_detection,CUAD_ML,micro_recall,0.8,calculated,
+clause_detection,CUAD_ML,micro_f1,0.8421,calculated,
+clause_detection,CUAD_ML,macro_precision,0.7222,calculated,
+clause_detection,CUAD_ML,macro_recall,0.7778,calculated,
+clause_detection,CUAD_ML,macro_f1,0.7407,calculated,
+evidence_and_citations,verifier,total_findings,10,calculated,
+evidence_and_citations,verifier,exact_evidence_match_rate,0.0,calculated,
+evidence_and_citations,verifier,normalized_evidence_match_rate,0.0,calculated,
+evidence_and_citations,verifier,verified_evidence_rate,0.0,calculated,
+evidence_and_citations,verifier,fuzzy_only_rate,0.0,calculated,
+evidence_and_citations,verifier,correct_page_attribution_rate,0.0,calculated,
+evidence_and_citations,verifier,unsupported_finding_rate,1.0,calculated,
+evidence_and_citations,verifier,false_positive_rate,1.0,calculated,
+evidence_and_citations,verifier,unverified_finding_rate,1.0,calculated,
+evidence_and_citations,verifier,acceptable_case_count,5,calculated,
+risk_scoring,heuristic_weighted_sum,severity_accuracy,0.0,calculated,
+risk_scoring,heuristic_weighted_sum,macro_f1,0.0,calculated,
+risk_scoring,reviewer_agreement,cohens_kappa,,skipped,No secondary human reviewer labels present in dataset.
+latency_and_cost,pdf_parsing_ms,value,16.234,calculated,
+latency_and_cost,chunking_ms,value,0.399,calculated,
+latency_and_cost,embedding_generation_ms,value,0.0,calculated,
+latency_and_cost,dense_retrieval_ms,value,0.0,calculated,
+latency_and_cost,bm25_retrieval_ms,value,9.788,calculated,
+latency_and_cost,reranking_ms,value,7.083,calculated,
+latency_and_cost,llm_extraction_ms,value,99.082,calculated,
+latency_and_cost,evidence_verification_ms,value,1.197,calculated,
+latency_and_cost,full_audit_duration_ms,value,11709.601,calculated,
+latency_and_cost,llm_calls,value,0,calculated,
+latency_and_cost,input_tokens,value,0,calculated,
+latency_and_cost,output_tokens,value,0,calculated,
+latency_and_cost,estimated_cost_usd,value,,skipped,pricing_unavailable_or_not_run
+latency_and_cost,cost_model,value,gpt-4o-mini,calculated,

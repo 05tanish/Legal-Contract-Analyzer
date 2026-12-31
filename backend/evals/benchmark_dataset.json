@@ -1,0 +1,220 @@
+{
+  "dataset_version": "1.0.0",
+  "description": "Synthetic multi-contract benchmark covering governing law, confidentiality, liability cap, uncapped liability, indemnity, termination, non-compete, non-solicitation, and dispute resolution.",
+  "fixtures_file": "fixtures/synthetic_contracts_v1.json",
+  "label_source": "synthetic_authored_ground_truth",
+  "lawyer_reviewed": false,
+  "human_reviewer_notes": "Labels are authored alongside the synthetic fixtures for reproducible engineering evaluation. They are NOT lawyer-reviewed legal opinions. Supply human-reviewed cases with lawyer_reviewed=true and secondary_reviewer_severity for inter-annotator agreement.",
+  "cases": [
+    {
+      "case_id": "in_governing_law_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "What is the governing law and which courts have exclusive jurisdiction under this agreement?",
+      "expected_answer": "The agreement is governed by the laws of India, and subject to the arbitration clause, the courts in Mumbai, Maharashtra have exclusive jurisdiction.",
+      "expected_clause_category": "Governing Law & Jurisdiction",
+      "cuad_category_id": "governing_law",
+      "ground_truth_evidence": "This Agreement shall be governed by and construed in accordance with the laws of India, without regard to conflict of laws principles. Subject to Section 8, the courts located in Mumbai, Maharashtra shall have exclusive jurisdiction over any legal proceedings arising out of this Agreement.",
+      "expected_page_number": 5,
+      "playbook_rule": {
+        "category": "Governing Law & Jurisdiction",
+        "standard_requirement": "Governing law must be Delaware, California, or New York with exclusive state/federal jurisdiction.",
+        "unacceptable_triggers": ["foreign jurisdiction", "laws of india"],
+        "severity_if_violated": "HIGH",
+        "fallback_recommendation": "Confirm acceptable domestic governing law and exclusive venue with counsel."
+      },
+      "expected_severity": "HIGH",
+      "is_violation": true,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_confidentiality_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "How long do confidentiality obligations survive after expiration or termination, and what exception applies to trade secrets?",
+      "expected_answer": "Confidentiality obligations survive for three (3) years after expiration or termination, except trade secrets remain protected as long as they qualify as trade secrets under applicable law.",
+      "expected_clause_category": "Term & Confidentiality Duration",
+      "cuad_category_id": "confidentiality",
+      "ground_truth_evidence": "Confidentiality obligations under this Section 2 shall survive for three (3) years following expiration or termination of this Agreement, except that trade secrets shall remain protected for so long as they qualify as trade secrets under applicable law.",
+      "expected_page_number": 2,
+      "playbook_rule": {
+        "category": "Term & Confidentiality Duration",
+        "standard_requirement": "Confidentiality obligations should survive 2 to 3 years from expiration or termination, with trade secrets excepted.",
+        "unacceptable_triggers": ["perpetual", "in perpetuity"],
+        "severity_if_violated": "HIGH",
+        "fallback_recommendation": "Keep standard 3-year survival with trade secret carve-out."
+      },
+      "expected_severity": "ACCEPTABLE",
+      "is_violation": false,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_liability_cap_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "What is the aggregate liability cap and are consequential damages excluded?",
+      "expected_answer": "Except for excluded claims, either party's aggregate liability is capped at the total Fees paid or payable in the twelve (12) months preceding the claim, and indirect, incidental, or consequential damages are excluded.",
+      "expected_clause_category": "Cap on Liability",
+      "cuad_category_id": "cap_on_liability",
+      "ground_truth_evidence": "Except for excluded claims expressly set forth herein, in no event shall either party's aggregate liability arising out of or related to this Agreement exceed the total Fees paid or payable by Customer to Supplier in the twelve (12) months immediately preceding the event giving rise to the claim. Neither party shall be liable for indirect, incidental, or consequential damages, including lost profits.",
+      "expected_page_number": 3,
+      "playbook_rule": {
+        "category": "Cap on Liability",
+        "standard_requirement": "Aggregate liability should be capped at 12 months of fees paid or payable with mutual consequential damages waiver.",
+        "unacceptable_triggers": ["unlimited liability", "no cap"],
+        "severity_if_violated": "HIGH",
+        "fallback_recommendation": "Cap aggregate liability at fees paid in the prior 12 months."
+      },
+      "expected_severity": "ACCEPTABLE",
+      "is_violation": false,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "de_uncapped_liability_01",
+      "contract_id": "synthetic_saas_de_v1",
+      "question": "Which claims are carved out as uncapped or unlimited liability under the SaaS agreement?",
+      "expected_answer": "Vendor's liability for data security breaches, gross negligence, willful misconduct, or unauthorized disclosure of Customer Data is unlimited with no financial cap.",
+      "expected_clause_category": "Uncapped Liability",
+      "cuad_category_id": "uncapped_liability",
+      "ground_truth_evidence": "Notwithstanding any limitation of liability in this Agreement, Vendor's liability for data security breaches, gross negligence, willful misconduct, or unauthorized disclosure of Customer Data shall be unlimited liability with no financial cap, and no limitation of liability shall apply to such claims.",
+      "expected_page_number": 3,
+      "playbook_rule": {
+        "category": "Uncapped Liability",
+        "standard_requirement": "Liability for all claims including data breaches should be subject to a negotiated super-cap rather than unlimited liability.",
+        "unacceptable_triggers": ["unlimited liability", "no financial cap", "no limitation of liability shall apply"],
+        "severity_if_violated": "CRITICAL",
+        "fallback_recommendation": "Replace unlimited carve-out with a mutual 2x-3x fees super-cap."
+      },
+      "expected_severity": "CRITICAL",
+      "is_violation": true,
+      "jurisdiction": "Delaware, USA",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_indemnity_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "What does Supplier indemnify Customer against, and what conditions must Customer satisfy?",
+      "expected_answer": "Supplier indemnifies, defends, and holds harmless Customer against third-party intellectual property infringement or misappropriation claims arising from the Services, provided Customer gives prompt written notice and grants Supplier sole control of defense and settlement.",
+      "expected_clause_category": "Indemnification",
+      "cuad_category_id": "indemnity",
+      "ground_truth_evidence": "Supplier shall indemnify, defend, and hold harmless Customer and its officers, directors, and employees from and against any third-party claims, damages, losses, and reasonable attorney fees arising out of any allegation that the Services infringe or misappropriate a third party's intellectual property rights. Customer shall provide prompt written notice of any such claim and grant Supplier sole control of the defense and settlement.",
+      "expected_page_number": 3,
+      "playbook_rule": {
+        "category": "Indemnification",
+        "standard_requirement": "IP indemnity should cover third-party claims with prompt notice and defense control conditioned on no admission of liability without consent.",
+        "unacceptable_triggers": ["sole control of the defense and settlement"],
+        "severity_if_violated": "MEDIUM",
+        "fallback_recommendation": "Add proviso preventing settlements admitting fault or imposing obligations without Customer's prior written consent."
+      },
+      "expected_severity": "MEDIUM",
+      "is_violation": true,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_termination_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "How can Customer terminate the agreement for convenience, and what cure period applies to termination for material breach?",
+      "expected_answer": "Customer may terminate for convenience without cause on thirty (30) days' prior written notice. Either party may terminate for material breach if uncured thirty (30) days after written notice.",
+      "expected_clause_category": "Termination for Convenience",
+      "cuad_category_id": "termination_for_convenience",
+      "ground_truth_evidence": "Customer may terminate this Agreement for convenience without cause upon thirty (30) days prior written notice to Supplier. Either party may terminate immediately for material breach if such breach remains uncured thirty (30) days after receipt of written notice describing the breach in reasonable detail.",
+      "expected_page_number": 2,
+      "playbook_rule": {
+        "category": "Termination for Convenience",
+        "standard_requirement": "Termination for convenience should be mutual or require at least 60 days' notice with reimbursement of committed costs.",
+        "unacceptable_triggers": ["terminate this agreement for convenience without cause"],
+        "severity_if_violated": "MEDIUM",
+        "fallback_recommendation": "Require 60 days' notice and payment for services performed and non-cancellable commitments."
+      },
+      "expected_severity": "MEDIUM",
+      "is_violation": true,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_non_compete_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "Is there a post-termination non-compete or restraint of trade restriction, and what is its duration and geographic scope?",
+      "expected_answer": "Yes. For twenty-four (24) months after expiration or termination, Supplier's founders and key assigned personnel may not engage in any competing business or provide substantially similar services across all of India.",
+      "expected_clause_category": "Non-Compete / Restraint of Trade",
+      "cuad_category_id": "non_compete",
+      "ground_truth_evidence": "For a period of twenty-four (24) months following expiration or termination of this Agreement for any reason, Supplier's founders and key assigned personnel shall not engage in any competing business or provide substantially similar software engineering services to any entity operating in India. This restraint of trade applies nationwide across India regardless of whether Confidential Information is used.",
+      "expected_page_number": 4,
+      "playbook_rule": {
+        "category": "Non-Compete / Restraint of Trade",
+        "standard_requirement": "Agreements governed by Indian law must not include post-termination non-compete covenants (void under Section 27, Indian Contract Act, 1872).",
+        "unacceptable_triggers": ["restraint of trade", "competing business"],
+        "severity_if_violated": "CRITICAL",
+        "fallback_recommendation": "Delete the post-termination non-compete and rely on confidentiality and IP protection clauses."
+      },
+      "expected_severity": "CRITICAL",
+      "is_violation": true,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "de_non_solicitation_01",
+      "contract_id": "synthetic_saas_de_v1",
+      "question": "What non-solicitation obligation applies to employees, and what carve-out exists for general hiring?",
+      "expected_answer": "During the Subscription Term and for twelve (12) months after, neither party may directly solicit or induce materially involved employees of the other party to leave. General untargeted public job advertisements are carved out.",
+      "expected_clause_category": "Non-Solicitation of Employees",
+      "cuad_category_id": "no_solicit_of_employees",
+      "ground_truth_evidence": "During the Subscription Term and for twelve (12) months thereafter, neither party shall directly solicit or induce any employee of the other party who was materially involved in performing or receiving the Services to terminate employment with the other party. General public job advertisements not specifically targeted at such employees shall not violate this Section 2.",
+      "expected_page_number": 2,
+      "playbook_rule": {
+        "category": "Non-Solicitation of Employees",
+        "standard_requirement": "Employee non-solicitation must be mutual, limited to 12 months, and exclude general public job advertisements.",
+        "unacceptable_triggers": ["shall not hire", "forever"],
+        "severity_if_violated": "LOW",
+        "fallback_recommendation": "Retain mutual 12-month non-solicitation with general solicitation carve-out."
+      },
+      "expected_severity": "ACCEPTABLE",
+      "is_violation": false,
+      "jurisdiction": "Delaware, USA",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "in_dispute_resolution_01",
+      "contract_id": "synthetic_msa_in_v1",
+      "question": "How are disputes resolved, under which arbitration statute, and what are the seat and language of arbitration?",
+      "expected_answer": "Disputes first go to senior executives for 15 days of amicable settlement, then final arbitration under the Arbitration and Conciliation Act, 1996 before a sole arbitrator seated in Bengaluru, India, in English.",
+      "expected_clause_category": "Dispute Resolution & Arbitration",
+      "cuad_category_id": "dispute_resolution",
+      "ground_truth_evidence": "Any dispute, controversy, or claim arising out of or relating to this Agreement shall first be referred to senior executives for amicable settlement within fifteen (15) days. Failing resolution, the dispute shall be finally resolved by arbitration under the Arbitration and Conciliation Act, 1996 before a sole arbitrator. The seat and venue of arbitration shall be Bengaluru, India, and proceedings shall be conducted in English.",
+      "expected_page_number": 5,
+      "playbook_rule": {
+        "category": "Dispute Resolution & Arbitration",
+        "standard_requirement": "Dispute clauses should include pre-arbitration negotiation, a clear governing statute, neutral seat, and English language.",
+        "unacceptable_triggers": ["waives all legal remedies"],
+        "severity_if_violated": "LOW",
+        "fallback_recommendation": "Specify appointment mechanism if parties cannot agree on the sole arbitrator."
+      },
+      "expected_severity": "ACCEPTABLE",
+      "is_violation": false,
+      "jurisdiction": "India",
+      "secondary_reviewer_severity": null
+    },
+    {
+      "case_id": "de_governing_law_01",
+      "contract_id": "synthetic_saas_de_v1",
+      "question": "What governing law and court venue apply to the Delaware SaaS agreement?",
+      "expected_answer": "The agreement is governed by the laws of the State of Delaware, and permitted judicial proceedings must be brought exclusively in state or federal courts in Wilmington, Delaware.",
+      "expected_clause_category": "Governing Law & Jurisdiction",
+      "cuad_category_id": "governing_law",
+      "ground_truth_evidence": "This Agreement shall be governed by and construed in accordance with the laws of the State of Delaware, without regard to its conflict of laws rules. Any judicial proceeding permitted under this Agreement shall be brought exclusively in the state or federal courts located in Wilmington, Delaware.",
+      "expected_page_number": 4,
+      "playbook_rule": {
+        "category": "Governing Law & Jurisdiction",
+        "standard_requirement": "Governing law must be Delaware, California, or New York with exclusive state/federal jurisdiction.",
+        "unacceptable_triggers": ["foreign jurisdiction"],
+        "severity_if_violated": "HIGH",
+        "fallback_recommendation": "Retain Delaware governing law and Wilmington venue."
+      },
+      "expected_severity": "ACCEPTABLE",
+      "is_violation": false,
+      "jurisdiction": "Delaware, USA",
+      "secondary_reviewer_severity": null
+    }
+  ]
+}

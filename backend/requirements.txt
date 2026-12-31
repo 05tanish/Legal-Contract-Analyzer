@@ -37,16 +37,16 @@ openai>=1.51.0
 # The embedder uses fast numpy n-gram hashing on cloud, ST only on local dev.
 # sentence-transformers>=3.3.0  # <- uncomment ONLY for local dev if you have 4GB+ RAM
 
-# Async Queue & Cache
-# celery and redis not used at runtime (app uses asyncio background tasks instead)
+# Distributed Rate Limiting (Redis) & Legacy Queue Note
+# Celery is not used at runtime (durable indexing uses PostgreSQL indexing_jobs).
+redis>=5.1.1
 # celery>=5.4.0
-# redis>=5.1.1
 
 # Observability
 langfuse>=2.50.0
 prometheus-client>=0.21.0
-# ragas pulls in torch+transformers which causes OOM on Render free tier (512MB RAM)
-# ragas>=0.2.1  # <- uncomment ONLY for local evaluation runs
+# ragas pulls extra evaluation dependencies; kept optional for Render 512MB tier.
+# Install evaluation dependencies with: pip install -r backend/requirements-eval.txt
 
 # Cloud Storage & Third-Party Integrations
 cloudinary>=1.40.0
@@ -56,8 +56,9 @@ email-validator>=2.2.0
 google-generativeai>=0.8.0
 groq>=0.11.0
 
-# ML & Numerics
+# ML & Numerics (pinned to match saved CUAD joblib artifacts)
 joblib>=1.4.2
+scikit-learn==1.8.0
 numpy>=1.26.4
 
 # Utilities

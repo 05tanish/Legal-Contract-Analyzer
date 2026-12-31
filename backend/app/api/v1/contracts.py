@@ -37,6 +37,7 @@ from app.services.vector_store.qdrant_client import qdrant_service, QdrantIndexi
 from app.services.storage.cloudinary_service import cloudinary_service
 from app.services.ingestion.indexing_jobs import complete_indexing_job_in_transaction, enqueue_indexing_job
 from app.services.clause_detection.detector import clause_detector
+from app.services.security.pdf_scanner import scan_pdf_file, scan_pdf_structural_async
 from app.core.observability import profile_stage
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,9 @@ async def _parse_contract_file(contract: Contract, request_id: str) -> dict:
             retrieval_stage["error_class"] = "FileNotFoundError"
             raise ContractIndexingError("file_read", "Stored PDF could not be retrieved")
     try:
+        scan_result = await scan_pdf_structural_async(file_path, request_id=request_id, contract_id=contract.id)
+        if scan_result.status in ("blocked", "error"):
+            raise ContractIndexingError("pdf_malware_scan", scan_result.public_message)
         with profile_stage("pdf_parsing", request_id, contract_id=contract.id, **stage_meta) as parse_stage:
             parsed = await asyncio.to_thread(DocumentParser.parse_pdf, file_path, request_id, compute_hash=False)
             parse_stage["item_count"] = parsed.get("total_pages", 0)
@@ -357,6 +361,23 @@ async def upload_contract(
         raise HTTPException(status_code=400, detail="The uploaded file does not contain a valid PDF header.")
 
     file_digest = upload_hash.hexdigest()
+
+    # Defense-in-depth PDF malware and active-content scan BEFORE deduplication,
+    # database persistence, Cloudinary upload, or worker queuing.
+    try:
+        scan_result = await scan_pdf_file(file_path, request_id=request_id, file_hash=file_digest)
+    except BaseException:
+        with suppress(OSError):
+            os.remove(file_path)
+        raise
+    if scan_result.status == "blocked":
+        with suppress(OSError):
+            os.remove(file_path)
+        raise HTTPException(status_code=422, detail=scan_result.public_message)
+    if scan_result.status == "error":
+        with suppress(OSError):
+            os.remove(file_path)
+        raise HTTPException(status_code=503, detail=scan_result.public_message)
     owner_filter = (
         Contract.user_id == current_user.id
         if current_user

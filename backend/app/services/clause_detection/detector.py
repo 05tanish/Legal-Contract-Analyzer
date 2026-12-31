@@ -2,10 +2,111 @@ import os
 import re
 import string
 import logging
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+MODEL_ARTIFACT_FILES = (
+    "best_model.joblib",
+    "tfidf_vectorizer.joblib",
+    "clause_categories.joblib",
+)
+
+
+def resolve_candidate_model_dirs() -> List[Path]:
+    """Resolve candidate CUAD model directories relative to this module, not CWD."""
+    module_path = Path(__file__).resolve()
+    # backend/app/services/clause_detection/detector.py -> parents[4] is repository root
+    repo_root = module_path.parents[4] if len(module_path.parents) > 4 else module_path.parents[-1]
+    backend_dir = module_path.parents[3] if len(module_path.parents) > 3 else repo_root
+    app_dir = module_path.parents[2] if len(module_path.parents) > 2 else backend_dir
+
+    candidates = [
+        repo_root / "models",
+        backend_dir / "models",
+        app_dir / "models",
+    ]
+    unique: List[Path] = []
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return unique
+
+
+def _extract_categories(cats_data: Any) -> np.ndarray:
+    """Normalize loaded category labels into a non-empty 1D numpy array."""
+    if hasattr(cats_data, "classes_"):
+        raw = cats_data.classes_
+    elif isinstance(cats_data, (list, tuple, np.ndarray)):
+        raw = cats_data
+    else:
+        raise TypeError(f"Unsupported category label mapping type: {type(cats_data).__name__}")
+    categories = np.array(raw)
+    if categories.ndim != 1 or len(categories) == 0:
+        raise ValueError("Category label mapping must be a non-empty 1D sequence")
+    return categories
+
+
+def _validate_model_artifacts(model: Any, vectorizer: Any, categories: np.ndarray) -> None:
+    """Validate required methods and output cardinality against category labels."""
+    if not callable(getattr(vectorizer, "transform", None)):
+        raise TypeError("TF-IDF vectorizer is missing callable transform()")
+
+    has_decision = callable(getattr(model, "decision_function", None))
+    has_proba = callable(getattr(model, "predict_proba", None))
+    has_predict = callable(getattr(model, "predict", None))
+    if not (has_decision or has_proba or has_predict):
+        raise TypeError(
+            "Classifier is missing required inference method (decision_function, predict_proba, or predict)"
+        )
+
+    expected_count = len(categories)
+    if hasattr(model, "estimators_") and getattr(model, "estimators_") is not None:
+        if len(model.estimators_) != expected_count:
+            raise ValueError(
+                f"Classifier estimator count ({len(model.estimators_)}) does not match categories ({expected_count})"
+            )
+    if hasattr(model, "classes_") and getattr(model, "classes_") is not None:
+        classes = model.classes_
+        if len(classes) != expected_count:
+            raise ValueError(
+                f"Classifier class count ({len(classes)}) does not match categories ({expected_count})"
+            )
+    elif hasattr(model, "n_outputs_"):
+        if int(model.n_outputs_) != expected_count:
+            raise ValueError(
+                f"Classifier output count ({int(model.n_outputs_)}) does not match categories ({expected_count})"
+            )
+
+    # Probe with an empty string (no contract text) to confirm vectorizer/classifier
+    # feature compatibility and actual predicted class dimension at load time.
+    X_probe = vectorizer.transform([""])
+    if has_decision:
+        probe_out = model.decision_function(X_probe)
+    elif has_proba:
+        probe_out = model.predict_proba(X_probe)
+    else:
+        probe_out = model.predict(X_probe)
+
+    if has_proba and not has_decision and isinstance(probe_out, list):
+        actual_count = len(probe_out)
+    else:
+        probe_arr = np.asarray(probe_out)
+        if probe_arr.ndim != 2 or probe_arr.shape[0] != 1:
+            raise ValueError(
+                f"Classifier output shape {probe_arr.shape} is incompatible with multi-label inference"
+            )
+        actual_count = probe_arr.shape[1]
+
+    if actual_count != expected_count:
+        raise ValueError(
+            f"Classifier predicted output count ({actual_count}) does not match categories ({expected_count})"
+        )
 
 def preprocess_text(text: str) -> str:
     """Cleans legal text matching CUAD ML training logic."""
@@ -106,40 +207,124 @@ HEURISTIC_PATTERNS = {
 }
 
 class LightweightClauseDetector:
-    def __init__(self):
+    def __init__(self, candidate_dirs: Optional[List[Path]] = None):
         self.model = None
         self.vectorizer = None
         self.categories = None
         self._is_loaded = False
+        self.model_dir: Optional[str] = None
+        self.classifier_class: Optional[str] = None
+        self.load_error: Optional[str] = None
+        self._candidate_dirs = (
+            [Path(d).resolve() for d in candidate_dirs]
+            if candidate_dirs is not None
+            else resolve_candidate_model_dirs()
+        )
         self._load_model()
 
+    def get_diagnostics(self) -> Dict[str, Any]:
+        """Return safe diagnostic status distinguishing CUAD_ML from HEURISTIC mode."""
+        return {
+            "mode": "CUAD_ML" if self._is_loaded else "HEURISTIC",
+            "loaded": self._is_loaded,
+            "model_dir": self.model_dir,
+            "classifier_class": self.classifier_class,
+            "categories_count": int(len(self.categories)) if self.categories is not None else 0,
+            "load_error": None if self._is_loaded else self.load_error,
+        }
+
     def _load_model(self):
-        """Attempts to load pre-trained CUAD model artifacts."""
+        """Attempts to discover, load, and validate pre-trained CUAD model artifacts."""
+        self.model = None
+        self.vectorizer = None
+        self.categories = None
+        self._is_loaded = False
+        self.model_dir = None
+        self.classifier_class = None
+        self.load_error = None
+
+        last_error: Optional[str] = None
+        found_any_artifact = False
+
         try:
             import joblib
-            candidate_dirs = [
-                os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../legal-contract-analyzer/models")),
-                os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../models")),
-                os.path.abspath(os.path.join(os.path.dirname(__file__), "../../models")),
-            ]
-            for c_dir in candidate_dirs:
-                model_p = os.path.join(c_dir, "best_model.joblib")
-                vec_p = os.path.join(c_dir, "tfidf_vectorizer.joblib")
-                cat_p = os.path.join(c_dir, "clause_categories.joblib")
-                if os.path.exists(model_p) and os.path.exists(vec_p) and os.path.exists(cat_p):
-                    self.model = joblib.load(model_p)
-                    self.vectorizer = joblib.load(vec_p)
-                    cats_data = joblib.load(cat_p)
-                    if hasattr(cats_data, "classes_"):
-                        self.categories = cats_data.classes_
-                    elif isinstance(cats_data, (list, np.ndarray)):
-                        self.categories = np.array(cats_data)
-                    self._is_loaded = True
-                    logger.info(f"Loaded CUAD clause detector from {c_dir}")
-                    return
-        except Exception as e:
-            logger.warning(f"Note: Could not load joblib clause model ({e}). Using heuristic detector.")
-            self._is_loaded = False
+        except Exception as exc:
+            self.load_error = f"{type(exc).__name__}: {exc}"[:200]
+            logger.warning(
+                "CUAD clause detector unavailable (%s). Using heuristic detector.",
+                self.load_error,
+                extra={"stage": "clause_detector_load", "outcome": "error", "error_class": type(exc).__name__},
+            )
+            return
+
+        for c_dir in self._candidate_dirs:
+            model_p, vec_p, cat_p = (c_dir / name for name in MODEL_ARTIFACT_FILES)
+            existing = [p.name for p in (model_p, vec_p, cat_p) if p.is_file()]
+            if not existing:
+                continue
+
+            found_any_artifact = True
+            missing = [p.name for p in (model_p, vec_p, cat_p) if not p.is_file()]
+            if missing:
+                last_error = f"Missing artifact files in {c_dir}: {', '.join(missing)}"
+                logger.warning(
+                    "Incomplete CUAD model artifacts in %s (missing: %s). Checking remaining candidates.",
+                    c_dir,
+                    ", ".join(missing),
+                    extra={"stage": "clause_detector_load", "outcome": "error", "error_class": "FileNotFoundError"},
+                )
+                continue
+
+            try:
+                model = joblib.load(model_p)
+                vectorizer = joblib.load(vec_p)
+                cats_data = joblib.load(cat_p)
+                categories = _extract_categories(cats_data)
+                _validate_model_artifacts(model, vectorizer, categories)
+
+                self.model = model
+                self.vectorizer = vectorizer
+                self.categories = categories
+                self._is_loaded = True
+                self.model_dir = str(c_dir)
+                self.classifier_class = type(model).__name__
+                self.load_error = None
+                logger.info(
+                    "CUAD clause detector loaded successfully (dir=%s, classifier=%s, categories=%d, mode=CUAD_ML).",
+                    self.model_dir,
+                    self.classifier_class,
+                    len(self.categories),
+                    extra={
+                        "stage": "clause_detector_load",
+                        "outcome": "ok",
+                        "model": self.classifier_class,
+                        "item_count": len(self.categories),
+                    },
+                )
+                return
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"[:200]
+                logger.warning(
+                    "Could not load CUAD clause model from %s (%s). Falling back to heuristic detector.",
+                    c_dir,
+                    last_error,
+                    extra={
+                        "stage": "clause_detector_load",
+                        "outcome": "error",
+                        "error_class": type(exc).__name__,
+                    },
+                )
+
+        if not found_any_artifact:
+            searched = ", ".join(str(d) for d in self._candidate_dirs)
+            self.load_error = f"Model artifacts not found (searched: {searched})"[:200]
+            logger.warning(
+                "CUAD model artifacts not found in candidate directories (%s). Using heuristic detector.",
+                searched,
+                extra={"stage": "clause_detector_load", "outcome": "skipped"},
+            )
+        else:
+            self.load_error = last_error or "Unable to load valid CUAD model artifacts"
 
     def detect_clauses_in_chunks(self, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """

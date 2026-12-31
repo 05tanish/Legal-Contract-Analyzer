@@ -40,6 +40,7 @@ import secrets
 
 from app.core.config import settings
 from app.core.observability import RequestObservabilityMiddleware, configure_logging, metrics_response
+from app.core.rate_limiter import RateLimitMiddleware, rate_limiter
 from app.db.session import engine, Base, get_db
 import app.db.models  # Ensures all ORM models are registered with Base.metadata
 
@@ -103,6 +104,41 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error(f"Database initialization non-fatal warning: {e}")
 
+    from app.services.clause_detection.detector import clause_detector
+    from app.services.security.pdf_scanner import pdf_scanner_diagnostics
+    cd_diag = clause_detector.get_diagnostics()
+    scan_diag = pdf_scanner_diagnostics()
+    rl_diag = rate_limiter.get_diagnostics()
+    logger.info(
+        "Clause detector startup status: mode=%s loaded=%s model_dir=%s classifier=%s categories=%d",
+        cd_diag["mode"],
+        cd_diag["loaded"],
+        cd_diag["model_dir"],
+        cd_diag["classifier_class"],
+        cd_diag["categories_count"],
+        extra={
+            "stage": "clause_detector_startup",
+            "outcome": "ok" if cd_diag["loaded"] else "degraded",
+            "model": cd_diag["classifier_class"],
+            "item_count": cd_diag["categories_count"],
+        },
+    )
+    logger.info(
+        "PDF scanner startup status: enabled=%s clamav_configured=%s fail_closed=%s",
+        scan_diag["enabled"],
+        scan_diag["clamav_configured"],
+        scan_diag["fail_closed"],
+        extra={"stage": "pdf_scanner_startup", "outcome": "ok" if scan_diag["enabled"] else "skipped"},
+    )
+    logger.info(
+        "Rate limiter startup status: enabled=%s backend=%s redis_configured=%s fail_closed=%s",
+        rl_diag["enabled"],
+        rl_diag["backend"],
+        rl_diag["redis_configured"],
+        rl_diag["fail_closed"],
+        extra={"stage": "rate_limiter_startup", "outcome": "ok" if rl_diag["enabled"] else "skipped"},
+    )
+
     # Start background workers (non-blocking!)
     cleanup_task = asyncio.create_task(periodic_guest_cleanup_worker())
     seed_task = None
@@ -126,6 +162,10 @@ async def lifespan(app: FastAPI):
             pass
 
     try:
+        await rate_limiter.close()
+    except Exception:
+        pass
+    try:
         from app.db.session import engine
         await engine.dispose()
     except Exception:
@@ -139,7 +179,9 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Register before app routes so every API response, including failures, is measured.
+# Register inner-to-outer: RequestObservabilityMiddleware wraps RateLimitMiddleware
+# so 429/503 responses are metered, while CORSMiddleware stays outside both.
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(RequestObservabilityMiddleware)
 
 
@@ -184,12 +226,18 @@ app.add_middleware(HeadMethodMiddleware)
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["System"])
 @app.api_route(f"{settings.API_V1_PREFIX}/health", methods=["GET", "HEAD"], tags=["System"])
 async def health_check():
+    from app.services.clause_detection.detector import clause_detector
+    from app.services.security.pdf_scanner import pdf_scanner_diagnostics
+
     return {
         "status": "healthy",
         "service": settings.PROJECT_NAME,
         "environment": settings.ENVIRONMENT,
         "qdrant_url": settings.QDRANT_URL,
-        "version": "2.0.0"
+        "version": "2.0.0",
+        "clause_detector": clause_detector.get_diagnostics(),
+        "pdf_scanner": pdf_scanner_diagnostics(),
+        "rate_limiter": rate_limiter.get_diagnostics(),
     }
 
 # Mount static uploads directory for direct PDF viewing if needed
